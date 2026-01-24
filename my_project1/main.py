@@ -180,7 +180,7 @@ with conexao() as cursor:
     cursor.execute('''
         CREATE TABLE IF NOT EXISTS contas_bancarias (
             id INT UNSIGNED AUTO_INCREMENT PRIMARY KEY,
-            id_passageiro INT UNSIGNED NOT NULL,
+            id_motorista INT UNSIGNED NOT NULL,
             banco_codigo CHAR(3) NOT NULL,
             banco_nome VARCHAR(100) NOT NULL,
             agencia VARCHAR(10) NOT NULL,
@@ -207,9 +207,9 @@ with conexao() as cursor:
             UNIQUE KEY uk_conta (banco_codigo, agencia, conta,
                     conta_digito, titular_documento),
             
-            CONSTRAINT fk_conta_passageiro
-                FOREIGN KEY (id_passageiro)
-                REFERENCES passageiros(id)
+            CONSTRAINT fk_conta_motorista
+                FOREIGN KEY (id_motorista)
+                REFERENCES motoristas(id)
                 ON DELETE RESTRICT ON UPDATE CASCADE
         ) ENGINE = InnoDB DEFAULT CHARSET = utf8mb4 COLLATE = utf8mb4_unicode_ci;
     ''')
@@ -219,13 +219,13 @@ with conexao() as cursor:
     if not cursor.fetchone():
         cursor.execute(
             'CREATE UNIQUE INDEX uq_principal_ativa' \
-            ' ON contas_bancarias(id_passageiro, principal_ativa)')
+            ' ON contas_bancarias(id_motorista, principal_ativa)')
 
     cursor.execute(
-        "SHOW INDEX FROM contas_bancarias WHERE Key_name = 'idx_conta_passageiro'")
+        "SHOW INDEX FROM contas_bancarias WHERE Key_name = 'idx_conta_motorista'")
     if not cursor.fetchone():
         cursor.execute(
-            'CREATE INDEX idx_conta_passageiro ON contas_bancarias(id_passageiro)')
+            'CREATE INDEX idx_conta_motorista ON contas_bancarias(id_motorista)')
     
     cursor.execute(
         "SHOW INDEX FROM contas_bancarias WHERE Key_name = 'idx_conta_data'")
@@ -239,16 +239,16 @@ with conexao() as cursor:
             'CREATE INDEX idx_conta_banco ON contas_bancarias(banco_codigo, agencia)')
     
     cursor.execute(
-        "SHOW INDEX FROM contas_bancarias WHERE Key_name = 'idx_conta_passa_status'")
+        "SHOW INDEX FROM contas_bancarias WHERE Key_name = 'idx_conta_moto_status'")
     if not cursor.fetchone():
         cursor.execute(
-            'CREATE INDEX idx_conta_passa_status ON contas_bancarias(id_passageiro, status)')
+            'CREATE INDEX idx_conta_moto_status ON contas_bancarias(id_motorista, status)')
     
 
     cursor.execute('''
         CREATE TABLE IF NOT EXISTS contas_plataforma (
             id INT UNSIGNED AUTO_INCREMENT PRIMARY KEY,
-            id_passageiro INT UNSIGNED NOT NULL,
+            id_motorista INT UNSIGNED NOT NULL,
             id_conta_bancaria INT UNSIGNED NOT NULL,
             tipo ENUM(
                    'recebimento',
@@ -267,9 +267,9 @@ with conexao() as cursor:
             atualizado_em TIMESTAMP DEFAULT CURRENT_TIMESTAMP
                 ON UPDATE CURRENT_TIMESTAMP,
             
-            CONSTRAINT fk_plataforma_passageiro
-                FOREIGN KEY (id_passageiro)
-                REFERENCES passageiros(id)
+            CONSTRAINT fk_plataforma_motorista
+                FOREIGN KEY (id_motorista)
+                REFERENCES motoristas(id)
                 ON DELETE RESTRICT UPDATE CASCADE,
             
             CONSTRAINT fk_plataforma_conta_bancaria
@@ -277,16 +277,16 @@ with conexao() as cursor:
                 REFERENCES contas_bancarias(id)
                 ON DELETE RESTRICT ON UPDATE CASCADE,
             
-            UNIQUE KEY uk_plataforma_tipo_passageiro (id_passageiro, tipo)
+            UNIQUE KEY uk_plataforma_tipo_motorista (id_motorista, tipo)
         ) ENGINE = InnoDB DEFAULT CHARSET = utf8mb4 COLLATE = utf8mb4_unicode_ci;
     ''')
 
     cursor.execute(
-        "SHOW INDEX FROM contas_plataforma WHERE Key_name = 'idx_plataforma_passa'")
+        "SHOW INDEX FROM contas_plataforma WHERE Key_name = 'idx_plataforma_moto'")
     if not cursor.fetchone():
         cursor.execute(
-            'CREATE INDEX idx_plataforma_passa' \
-            ' ON contas_plataforma(id_passageiro)')
+            'CREATE INDEX idx_plataforma_moto' \
+            ' ON contas_plataforma(id_motorista)')
 
     cursor.execute(
         "SHOW INDEX FROM contas_plataforma WHERE Key_name = 'idx_plataforma_conta'")
@@ -311,11 +311,11 @@ with conexao() as cursor:
         cursor.execute('CREATE INDEX idx_plataforma_data ON contas_plataforma(criado_em)')
 
     cursor.execute(
-        "SHOW INDEX FROM contas_plataforma WHERE Key_name = 'idx_plataforma_passa_status'")
+        "SHOW INDEX FROM contas_plataforma WHERE Key_name = 'idx_plataforma_moto_status'")
     if not cursor.fetchone():
         cursor.execute(
-            'CREATE INDEX idx_plataforma_passa_status' \
-            ' ON contas_plataforma(id_passageiro, status)')
+            'CREATE INDEX idx_plataforma_moto_status' \
+            ' ON contas_plataforma(id_motorista, status)')
     
     cursor.execute(
         "SHOW INDEX FROM contas_plataforma WHERE Key_name = 'idx_plataforma_conta_status'")
@@ -327,6 +327,7 @@ with conexao() as cursor:
     cursor.execute('''
         CREATE TABLE IF NOT EXISTS pagamentos_pix (
             id BIGINT UNSIGNED AUTO_INCREMENT PRIMARY KEY,
+            id_viagem INT UNSIGNED NOT NULL,
             id_passageiro INT UNSIGNED NOT NULL,
             txid VARCHAR(35) NOT NULL,
             idempotency_key VARCHAR(64) NOT NULL,
@@ -339,6 +340,12 @@ with conexao() as cursor:
             criado_em TIMESTAMP DEFAULT CURRENT_TIMESTAMP,
             atualizado_em TIMESTAMP DEFAULT CURRENT_TIMESTAMP
                 ON UPDATE CURRENT_TIMESTAMP,
+                   
+
+            CONSTRAINT fk_pix_viagem
+                FOREIGN KEY (id_viagem)
+                REFERENCES viagens(id)
+                ON DELETE RESTRICT ON UPDATE CASCADE,
             
             CONSTRAINT fk_pix_passageiro
                 FOREIGN KEY (id_passageiro)
@@ -353,7 +360,8 @@ with conexao() as cursor:
             CONSTRAINT chk_pix_criado_liquidado
                 CHECK(liquidado_em IS NULL OR liquidado_em >= criado_em),
             
-            UNIQUE KEY uk_pix_txid_passageiro (txid, id_passageiro),
+            UNIQUE KEY uk_pix_viagem (id_viagem),
+            UNIQUE KEY uk_pix_txid (txid),
             UNIQUE KEY uk_pix_idempotency_key (idempotency_key)
         ) ENGINE = InnoDB DEFAULT CHARSET = utf8mb4 COLLATE = utf8mb4_unicode_ci;
     ''')
@@ -375,6 +383,13 @@ with conexao() as cursor:
     if not cursor.fetchone():
         cursor.execute(
             'CREATE INDEX idx_pix_passa_status ON pagamentos_pix(id_passageiro, status)')
+    
+    cursor.execute(
+        "SHOW INDEX FROM pagamentos_pix WHERE Key_name = 'idx_pix_viagem_status'")
+    if not cursor.fetchone():
+        cursor.execute(
+            'CREATE INDEX idx_pix_viagem_status ON pagamentos_pix(id_viagem, status)')
+
 
     cursor.execute('''
         CREATE TABLE IF NOT EXISTS chaves_pix (
@@ -764,7 +779,7 @@ with conexao() as cursor:
     cursor.execute('''
         CREATE TABLE IF NOT EXISTS movimentacoes_financeiras (
             id BIGINT UNSIGNED AUTO_INCREMENT PRIMARY KEY,
-            id_conta_plataforma INT UNSIGNED NOT NULL,
+            id_motorista INT UNSIGNED NOT NULL,
             tipo ENUM(
                    'credito',
                    'debito',
@@ -937,7 +952,7 @@ with conexao() as cursor:
                 km DECIMAL(6, 2) NOT NULL CHECK(km > 0),
                 valor_por_km DECIMAL(10, 2) NOT NULL CHECK(valor_por_km > 0),
                 total DECIMAL(10, 2) NOT NULL CHECK(total > 0),
-                status ENUM('criada', 'em_andamento',
+                status ENUM('criada', 'em_andamento', 'aguardando_pagamento',
                    'finalizada', 'cancelada') NOT NULL DEFAULT 'criada',
                 criado_em TIMESTAMP DEFAULT CURRENT_TIMESTAMP,
                 atualizado_em TIMESTAMP DEFAULT CURRENT_TIMESTAMP
@@ -2231,6 +2246,49 @@ def iniciar_viagem_admin(id):
         return jsonify({'erro': 'Erro inesperado ao iniciar viagem!'}), 500
     
 
+@app3.route('/admin/viagens/<int:id>/aguardando-pagamento', methods=['PATCH'])
+@limiter.limit('100 per hour')
+@rota_protegida(role='admin')
+def aguardando_pagamento_viagem_admin(id):
+    try:
+        logger.info(f'Aguardando pagamento de viagem com id={id}...')
+
+        with conexao() as cursor:
+            try:
+                cursor.execute('START TRANSACTION')
+
+                cursor.execute(
+                    "UPDATE viagens SET status = 'aguardando_pagamento' WHERE id = %s"\
+                        "AND status = 'em_andamento'",
+                    (id,))
+                
+                if cursor.rowcount == 0:
+                    cursor.execute('SELECT id FROM viagens WHERE id = %s', (id,))
+                    if not cursor.fetchone():
+                        logger.warning(f'Viagem id={id} não encontrada.')
+                        raise NotFound('Viagem não encontrada!')
+                    logger.warning(f'Viagem id={id} não está em_andamento.')
+                    raise Conflict(
+                        'Viagem deve estar em_andamento para aguardar pagamento!')
+                
+                cursor.execute('COMMIT')
+
+            except Exception:
+                cursor.execute('ROLLBACK')
+                raise
+                
+            logger.info(f'Viagem id={id} aguardando pagamento.')
+            return '', 204
+        
+    except (Conflict, NotFound) as erro:
+        logger.warning(f'Erro de válidação: {erro.description}')
+        return jsonify({'erro': erro.description}), erro.code
+            
+    except Exception as erro:
+        logger.error(f'Erro inesperado ao aguardar pagamento de viagem: {str(erro)}')
+        return jsonify({'erro': 'Erro inesperado ao aguardar pagamento de viagem!'}), 500
+    
+
 @app3.route('/admin/viagens/<int:id>/finalizar', methods=['PATCH'])
 @limiter.limit('100 per hour')
 @rota_protegida(role='admin')
@@ -2242,7 +2300,7 @@ def finalizar_viagens_admin(id):
             cursor.execute(
                 "UPDATE viagens v INNER JOIN registros_pagamento p" \
                 "   ON p.id_viagem = v.id SET v.status = 'finalizada'"\
-                "   WHERE v.id = %s AND v.status = 'em_andamento'"\
+                "   WHERE v.id = %s AND v.status = 'aguardando_pagamento'"\
                 "   AND p.pagamento = 'pago'", (id,))
             
             if cursor.rowcount == 0:
@@ -2595,7 +2653,7 @@ def listar_pagamentos_pix_passageiro(id_passageiro):
     try:
         logger.info(
             f'request_id={g.request_id} | listando pagamentos '\
-            f'via PIX de passageiro com id={id_passageiro}...')
+            f'PIX de passageiro com id={id_passageiro}...')
 
         with conexao() as cursor:
             cursor.execute(
@@ -2633,7 +2691,7 @@ def listar_pagamentos_pix_passageiro(id_passageiro):
     except Exception as erro:
         logger.error(f'request_id={g.request_id} | erro inesperado '\
                      f'ao listar pagamentos via PIX: {str(erro)}')
-        return jsonify({'erro': 'Erro inesperado ao listar pagamentos via PIX!'}), 500
+        return jsonify({'erro': 'Erro inesperado ao listar pagamentos PIX!'}), 500
     
 
 @app5.route('/admin/pagamentos/pix/<int:id>', methods=['GET'])
@@ -2642,7 +2700,7 @@ def listar_pagamentos_pix_passageiro(id_passageiro):
 def buscar_pagamento_pix_admin(id):
     try:
         logger.info(
-            f'request_id={g.request_id} | buscando pagamento via PIX com id={id}...')
+            f'request_id={g.request_id} | buscando pagamento PIX com id={id}...')
 
         with conexao() as cursor:
             cursor.execute('''
@@ -2657,12 +2715,12 @@ def buscar_pagamento_pix_admin(id):
             if not dado:
                 logger.warning(
                     f'request_id={g.request_id} | '\
-                    f'pagamento via PIX id={id} não encontrado.')
-                return jsonify({'erro': 'Pagamento via PIX não encontrado!'}), 404
+                    f'pagamento PIX id={id} não encontrado.')
+                return jsonify({'erro': 'Pagamento PIX não encontrado!'}), 404
             
             logger.info(
                 f'request_id={g.request_id} | '\
-                f'busca de pagamento via PIX id={id} bem-sucedida.')
+                f'busca de pagamento PIX id={id} bem-sucedida.')
             return jsonify({
                 'id': dado[0],
                 'id_passageiro': dado[1],
@@ -2679,8 +2737,8 @@ def buscar_pagamento_pix_admin(id):
     except Exception as erro:
         logger.error(
             f'request_id={g.request_id} | erro inesperado '\
-            f'ao buscar pagamento via PIX: {str(erro)}')
-        return jsonify({'erro': 'Erro inesperado ao buscar pagamento via PIX!'}), 500
+            f'ao buscar pagamento PIX: {str(erro)}')
+        return jsonify({'erro': 'Erro inesperado ao buscar pagamento PIX!'}), 500
 
 
 @app5.route('/admin/pagamentos/pix', methods=['POST'])
@@ -2688,45 +2746,33 @@ def buscar_pagamento_pix_admin(id):
 @rota_protegida(role='admin')
 def criar_pagamento_pix_admin():
     try:
-        logger.info(f'request_id={g.request_id} | criando pagamento via PIX...')
+        logger.info(f'request_id={g.request_id} | criando pagamento PIX...')
 
         dados = validar_json()
 
-        NORMALIZACOES = {
-            'id_passageiro': lambda v: int(v),
-            'valor': lambda v: Decimal(str(v)).quantize(Decimal('0.01'))
-        }
-
-        REGRAS = {
-            'id_passageiro': lambda v: v > 0,
-            'valor': lambda v: v > 0
-        }
-
-        faltando = [c for c in REGRAS if c not in dados or dados[c] is None]
-
-        if faltando:
-            logger.warning(
-                f"request_id={g.request_id} | campos obrigatórios: {', '.join(faltando)}")
-            return jsonify({'erro': f"Campos obrigatórios: {', '.join(faltando)}"}), 400
-
-        for campo, regra in REGRAS.items():
-            try:
-                valor = dados[campo]
-                valor = NORMALIZACOES[campo](valor)
-
-                if not regra(valor):
-                    raise ValueError
-                
-                dados[campo] = valor
-            
-            except Exception:
-                logger.warning(f'request_id={g.request_id} | valor inválido para '\
-                               f'{campo}: {dados.get(campo)}')
-                return jsonify({'erro': f'Valor inválido para {campo}!'}), 400
+        if 'id_viagem' not in dados or dados['id_viagem'] is None:
+            logger.warning('Id_viagem inválido.')
+            return jsonify({'erro': 'Campo id_viagem válido é obrigatório!'}), 400
+        
+        try:
+            dados['id_viagem'] = int(dados['id_viagem'])
+        except ValueError:
+            logger.warning('Id_viagem inválido.')
+            return jsonify({'erro': 'Id_viagem inválido!'}), 400
 
         with conexao() as cursor:
             try:
                 cursor.execute('START TRANSACTION')
+
+                cursor.execute(
+                    "SELECT id FROM pagamentos_pix WHERE id_viagem = %s" \
+                    "   AND status = 'pendente'", (dados['id_viagem'],))
+                
+                if cursor.fetchone():
+                    logger.warning(
+                        f"Pagamento PIX para viagem "\
+                        f"id={dados['id_viagem']} já existe.")
+                    raise Conflict('Já existe um pagamento PIX pendente para esta viagem!')
 
                 cursor.execute(
                     "SELECT nome_recebedor, chave_pix, cidade, status" \
@@ -2745,16 +2791,53 @@ def criar_pagamento_pix_admin():
                     logger.warning(
                         f'request_id={g.request_id} | chave PIX id=1 foi removida.')
                     raise Conflict('Chave PIX foi removida!')
+                
+                cursor.execute(
+                    "SELECT id_passageiro, id_motorista, total, status" \
+                    " FROM viagens WHERE id = %s FOR UPDATE",
+                    (dados['id_viagem'],))
+                
+                viagem = cursor.fetchone()
+                
+                if not viagem:
+                    logger.warning(
+                        f"request_id={g.request_id} | Viagem "\
+                        f"id={dados['id_viagem']} não encontrada.")
+                    raise NotFound('Viagem não encontrada!')
+                
+                id_passageiro, id_motorista, total, status = viagem
+
+                if status != 'aguardando_pagamento':
+                    logger.warning(
+                        f"request_id={g.request_id} | Viagem id={dados['id_viagem']} "\
+                         "não está aguardando pagamento.")
+                    raise Conflict('Viagem não está aguardando pagamento!')
+                
+                try:
+                    total = Decimal(str(total)).quantize(Decimal('0.01'))
+                except InvalidOperation:
+                    logger.warning('Operação monetária inválida.')
+                    return jsonify({'erro': 'Erro de operação monetária!'}), 400
 
                 cursor.execute(
                     'SELECT id FROM passageiros WHERE id = %s',
-                    (dados['id_passageiro'],))
+                    (id_passageiro,))
                 
                 if not cursor.fetchone():
                     logger.warning(
                         f"request_id={g.request_id} | "\
-                        f"passageiro id={dados['id_passageiro']} não encontrado.")
+                        f"passageiro id={id_passageiro} não encontrado.")
                     raise NotFound('Passageiro não encontrado!')
+                
+                cursor.execute(
+                    'SELECT id FROM motoristas WHERE id = %s', 
+                    (id_motorista,))
+                
+                if not cursor.fetchone():
+                    logger.warning(
+                        f'request_id={g.request_id} | '\
+                        f'Motorista id={id_motorista} não encontrado.')
+                    raise NotFound('Motorista não encontrado!')
                 
                 idempotency_key = (request.headers.get('Idempotency-Key'))
                 if not idempotency_key:
@@ -2780,7 +2863,7 @@ def criar_pagamento_pix_admin():
                 if existente:
                     logger.info(
                         f'request_id={g.request_id} | '\
-                        f'pagamentos via PIX idempotency replay detectado.')
+                        f'pagamentos PIX idempotency replay detectado.')
                     return jsonify({
                         'id': existente[0],
                         'QR Code': existente[1]
@@ -2791,7 +2874,7 @@ def criar_pagamento_pix_admin():
                 )
                 qr_code_payload = gerar_qr_pix(
                     chave_pix=chave_pix,
-                    valor=dados['valor'],
+                    valor=total,
                     txid=txid,
                     nome=nome_recebedor,
                     cidade=cidade
@@ -2801,23 +2884,31 @@ def criar_pagamento_pix_admin():
                 
                 cursor.execute('''
                     INSERT INTO pagamentos_pix
-                        (id_passageiro, txid, idempotency_key,
-                        valor, qr_code_payload, status,
-                        liquidado_em, expira_em)
-                        VALUES (%s, %s, %s, %s, %s, 'pendente', %s, %s)''', 
-                        (dados['id_passageiro'], txid, 
-                        idempotency_key, dados['valor'], 
+                        (id_viagem, id_passageiro, txid, idempotency_key,
+                        valor, qr_code_payload, status, liquidado_em, expira_em)
+                        VALUES (%s, %s, %s, %s, %s, %s, 'pendente', %s, %s)''', 
+                        (dados['id_viagem'], id_passageiro, txid, idempotency_key, total, 
                         qr_code_payload, liquidado_em, expira_em))
                 
                 novo_id = cursor.lastrowid
+
+                cursor.execute('''
+                INSERT INTO movimentacoes_financeiras
+                    (id_motorista, tipo, origem, status, valor,
+                     impacto_saldo, descricao, referencia_externa,
+                     liquidado_em, data_vencimento) 
+                     VALUES 
+                    (%s, 'credito', 'pix', 'pendente', %s, 'bloqueado',
+                    'Pagamento de viagem via PIX', %s, 'NULL', NULL)''',
+                    (id_motorista, total, dados['id_viagem']))
 
                 cursor.execute('COMMIT')
 
                 logger.info(
                     f'request_id={g.request_id} | '\
-                    f'pagamento via PIX criado id={novo_id}.')
+                    f'pagamento PIX criado id={novo_id}.')
                 return jsonify({
-                    'mensagem': 'Pagamento via PIX gerado!',
+                    'mensagem': 'Pagamento PIX gerado!',
                     'id': novo_id,
                     'pix_copia_e_cola': qr_code_payload,
                     'qr_code_url': f'/pagamentos/pix/{novo_id}/qrcode'}), 201
@@ -2834,10 +2925,44 @@ def criar_pagamento_pix_admin():
     except Exception as erro:
         logger.error(
             f'request_id={g.request_id} | erro inesperado '\
-            f'ao criar pagamento via PIX: {str(erro)}')
-        return jsonify({'erro': 'Erro inesperado ao criar pagamento via PIX!'}), 500
-    
+            f'ao criar pagamento PIX: {str(erro)}')
+        return jsonify({'erro': 'Erro inesperado ao criar pagamento PIX!'}), 500
 
+
+@app5.route('/admin/pagamentos/pix/<int:id>/confirmar', methods=['PATCH'])
+def confirmar_pagamento_pix_admin(id):
+    try:
+        logger.info(f'Confirmando pagamento PIX id={id}...')
+
+        with conexao() as cursor:
+            cursor.execute('''
+                SELECT p.id, p.status, p.id_viagem, v.status,
+                       v.id_motorista, v.total
+                    FROM pagamentos_pix p INNER JOIN viagens v
+                    ON v.id = p.id_viagem WHERE p.id = %s FOR UPDATE''',
+                    (id,))
+            
+            pagamento = cursor.fetchone()
+
+            if not pagamento:
+                logger.warning(f'Pagamento PIX id={id} não encontrado.')
+                return jsonify({'erro': 'Pagamento PIX não encontrado!'}), 404
+            
+            if pagamento[1] != 'pendente':
+                logger.warning(f'Pagamento PIX id={id} não está pendente.')
+                return jsonify({'erro': 'Pagamento PIX não está pendente!'}), 409
+            
+            if pagamento[3] != 'aguardando_pagamento':
+                logger.warning(
+                    f'Viagem id={pagamento[2]} não está aguardando pagamento.')
+                return jsonify({'erro': 'Viagem não está aguardando pagamento!'}), 409
+            
+            cursor.execute(
+                "UPDATE pagamentos_pix SET status = 'confirmado'," \
+                "   liquidado_em = NOW() WHERE id = %s", (id,))
+            
+
+            
 
             
 
