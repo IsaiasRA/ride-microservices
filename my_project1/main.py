@@ -1,4 +1,4 @@
-from flask import Flask, jsonify, request
+from flask import Flask, jsonify, request, g
 from contextlib import closing, contextmanager
 from werkzeug.exceptions import (BadRequest,
                                   NotFound,
@@ -332,9 +332,10 @@ with conexao() as cursor:
             idempotency_key VARCHAR(64) NOT NULL,
             valor DECIMAL(14, 2) NOT NULL CHECK(valor > 0),
             qr_code_payload TEXT NOT NULL,
-            status ENUM('pendente', 'confirmado', 'cancelado')
+            status ENUM('pendente', 'confirmado', 'expirado', 'cancelado')
                 NOT NULL DEFAULT 'pendente',
             liquidado_em DATETIME NULL,
+            expira_em DATETIME NOT NULL,
             criado_em TIMESTAMP DEFAULT CURRENT_TIMESTAMP,
             atualizado_em TIMESTAMP DEFAULT CURRENT_TIMESTAMP
                 ON UPDATE CURRENT_TIMESTAMP,
@@ -2587,12 +2588,107 @@ register_erro_handlers(app4)
 app5 = Flask('API5')
 
 
+@app5.route('/passageiros/<int:id_passageiro>/pagamentos/pix', methods=['GET'])
+@limiter.limit('100 per hour')
+@rota_protegida
+def listar_pagamentos_pix_passageiro(id_passageiro):
+    try:
+        logger.info(
+            f'request_id={g.request_id} | listando pagamentos '\
+            f'via PIX de passageiro com id={id_passageiro}...')
+
+        with conexao() as cursor:
+            cursor.execute(
+                "SELECT id, id_passageiro, txid, idempotency_key, "\
+                        "valor, qr_code_payload, status, liquidado_em, "\
+                        "criado_em, atualizado_em "\
+                    "FROM pagamentos_pix WHERE id_passageiro = %s "\
+                    "AND status IN ('confirmado', 'pendente') ORDER BY criado_em DESC",
+                    (id_passageiro,))
+            
+            dados = [{
+                'id': p[0],
+                'id_passageiro': p[1],
+                'txid': p[2],
+                'idempotency_key': p[3],
+                'valor': p[4],
+                'qr_code_payload': p[5],
+                'status': p[6],
+                'liquidado_em': p[7],
+                'criado_em': p[8],
+                'atualizado_em': p[9]
+            } for p in cursor.fetchall()]
+
+            if not dados:
+                logger.info(
+                    f'request_id={g.request_id} | nenhum pagamento '\
+                     'via PIX encontrado.')
+                return jsonify([]), 200
+            
+            logger.info(
+                f'request_id={g.request_id} | listagem de pagamentos '\
+                'via PIX bem-sucedida.')
+            return jsonify(dados), 200
+    
+    except Exception as erro:
+        logger.error(f'request_id={g.request_id} | erro inesperado '\
+                     f'ao listar pagamentos via PIX: {str(erro)}')
+        return jsonify({'erro': 'Erro inesperado ao listar pagamentos via PIX!'}), 500
+    
+
+@app5.route('/admin/pagamentos/pix/<int:id>', methods=['GET'])
+@limiter.limit('100 per hour')
+@rota_protegida(role='admin')
+def buscar_pagamento_pix_admin(id):
+    try:
+        logger.info(
+            f'request_id={g.request_id} | buscando pagamento via PIX com id={id}...')
+
+        with conexao() as cursor:
+            cursor.execute('''
+                SELECT id, id_passageiro, txid, idempotency_key,
+                       valor, qr_code_payload, status, liquidado_em,
+                       criado_em, atualizado_em
+                    FROM pagamentos_pix WHERE id = %s''',
+                    (id,))
+            
+            dado = cursor.fetchone()
+
+            if not dado:
+                logger.warning(
+                    f'request_id={g.request_id} | '\
+                    f'pagamento via PIX id={id} não encontrado.')
+                return jsonify({'erro': 'Pagamento via PIX não encontrado!'}), 404
+            
+            logger.info(
+                f'request_id={g.request_id} | '\
+                f'busca de pagamento via PIX id={id} bem-sucedida.')
+            return jsonify({
+                'id': dado[0],
+                'id_passageiro': dado[1],
+                'txid': dado[2],
+                'idempotency_key': dado[3],
+                'valor': dado[4],
+                'qr_code_payload': dado[5],
+                'status': dado[6],
+                'liquidado_em': dado[7],
+                'criado_em': dado[8],
+                'atualizado_em': dado[9]
+            }), 200
+        
+    except Exception as erro:
+        logger.error(
+            f'request_id={g.request_id} | erro inesperado '\
+            f'ao buscar pagamento via PIX: {str(erro)}')
+        return jsonify({'erro': 'Erro inesperado ao buscar pagamento via PIX!'}), 500
+
+
 @app5.route('/admin/pagamentos/pix', methods=['POST'])
 @limiter.limit('100 per hour')
 @rota_protegida(role='admin')
 def criar_pagamento_pix_admin():
     try:
-        logger.info('Criando pagamento via pix...')
+        logger.info(f'request_id={g.request_id} | criando pagamento via PIX...')
 
         dados = validar_json()
 
@@ -2609,7 +2705,8 @@ def criar_pagamento_pix_admin():
         faltando = [c for c in REGRAS if c not in dados or dados[c] is None]
 
         if faltando:
-            logger.warning(f"Campos obrigatórios: {', '.join(faltando)}")
+            logger.warning(
+                f"request_id={g.request_id} | campos obrigatórios: {', '.join(faltando)}")
             return jsonify({'erro': f"Campos obrigatórios: {', '.join(faltando)}"}), 400
 
         for campo, regra in REGRAS.items():
@@ -2623,7 +2720,8 @@ def criar_pagamento_pix_admin():
                 dados[campo] = valor
             
             except Exception:
-                logger.warning(f'Valor inválido para {campo}: {dados.get(campo)}')
+                logger.warning(f'request_id={g.request_id} | valor inválido para '\
+                               f'{campo}: {dados.get(campo)}')
                 return jsonify({'erro': f'Valor inválido para {campo}!'}), 400
 
         with conexao() as cursor:
@@ -2637,35 +2735,41 @@ def criar_pagamento_pix_admin():
                 config_pix = cursor.fetchone()
 
                 if not config_pix:
-                    logger.warning(f'Chave pix id=1 não encontrada.')
-                    raise NotFound('Chave pix não encontrada!')
+                    logger.warning(
+                        f'request_id={g.request_id} | chave PIX id=1 não encontrada.')
+                    raise NotFound('Chave PIX não encontrada!')
                 
                 nome_recebedor, chave_pix, cidade, status = config_pix
 
                 if status == 'removida':
-                    logger.warning(f'Chave pix id=1 foi removida.')
-                    raise Conflict('Chave pix foi removida!')
+                    logger.warning(
+                        f'request_id={g.request_id} | chave PIX id=1 foi removida.')
+                    raise Conflict('Chave PIX foi removida!')
 
                 cursor.execute(
                     'SELECT id FROM passageiros WHERE id = %s',
                     (dados['id_passageiro'],))
                 
                 if not cursor.fetchone():
-                    logger.warning(f"Passageiro id={dados['id_passageiro']} não encontrado.")
+                    logger.warning(
+                        f"request_id={g.request_id} | "\
+                        f"passageiro id={dados['id_passageiro']} não encontrado.")
                     raise NotFound('Passageiro não encontrado!')
                 
-                idempotency_key = (request.headers.get('Idempotency-Key') 
-                                or request.headers.get('X-Request-Id'))
+                idempotency_key = (request.headers.get('Idempotency-Key'))
                 if not idempotency_key:
-                    logger.warning('Idempotency-key é obrigatório.')
+                    logger.warning(
+                        f'request_id={g.request_id} | '\
+                        f'Idempotency-key é obrigatório.')
                     raise BadRequest(
                         'Idempotency-key é obrigatório. Gere um UUID e envie no header!')
 
                 try:
                     uuid.UUID(idempotency_key)
                 except ValueError:
-                    logger.warning('Idempotency-Key inválida.')
-                    raise BadRequest('idempotency-Key inválida. Use o formato UUID v4!')
+                    logger.warning(f'request_id={g.request_id} | '\
+                                   f'Idempotency-Key inválida.')
+                    raise BadRequest('Idempotency-Key inválida. Use o formato UUID v4!')
 
                 cursor.execute('''
                     SELECT id, qr_code_payload FROM pagamentos_pix
@@ -2674,15 +2778,16 @@ def criar_pagamento_pix_admin():
                 
                 existente = cursor.fetchone()
                 if existente:
-                    logger.warning(
-                        'Pagamentos via PIX já existe para esta Idempotency-Key.')
+                    logger.info(
+                        f'request_id={g.request_id} | '\
+                        f'pagamentos via PIX idempotency replay detectado.')
                     return jsonify({
                         'id': existente[0],
                         'QR Code': existente[1]
                     }), 200
                 
                 txid = ''.join(
-                    random.choices(string.ascii_letters + string.digits, k=26)
+                    random.choices(string.ascii_uppercase + string.digits, k=26)
                 )
                 qr_code_payload = gerar_qr_pix(
                     chave_pix=chave_pix,
@@ -2692,23 +2797,27 @@ def criar_pagamento_pix_admin():
                     cidade=cidade
                 )
                 liquidado_em = None
+                expira_em = datetime.now(timezone.utc) + timedelta(minutes=30)
                 
                 cursor.execute('''
                     INSERT INTO pagamentos_pix
                         (id_passageiro, txid, idempotency_key,
-                        valor, qr_code_payload, status, liquidado_em)
-                        VALUES (%s, %s, %s, %s, %s, 'pendente', %s)''', 
+                        valor, qr_code_payload, status,
+                        liquidado_em, expira_em)
+                        VALUES (%s, %s, %s, %s, %s, 'pendente', %s, %s)''', 
                         (dados['id_passageiro'], txid, 
                         idempotency_key, dados['valor'], 
-                        qr_code_payload, liquidado_em))
+                        qr_code_payload, liquidado_em, expira_em))
                 
                 novo_id = cursor.lastrowid
 
                 cursor.execute('COMMIT')
 
-                logger.info(f'Pagamento via pix criado id={novo_id}.')
+                logger.info(
+                    f'request_id={g.request_id} | '\
+                    f'pagamento via PIX criado id={novo_id}.')
                 return jsonify({
-                    'mensagem': 'Pagamento via pix gerado!',
+                    'mensagem': 'Pagamento via PIX gerado!',
                     'id': novo_id,
                     'pix_copia_e_cola': qr_code_payload,
                     'qr_code_url': f'/pagamentos/pix/{novo_id}/qrcode'}), 201
@@ -2718,12 +2827,18 @@ def criar_pagamento_pix_admin():
                 raise
 
     except (BadRequest, Conflict, NotFound) as erro:
-        logger.warning(f'Erro de válidação: {erro.description}')
+        logger.warning(
+            f'request_id={g.request_id} | erro de validação: {erro.description}')
         return jsonify({'erro': erro.description}), erro.code
     
     except Exception as erro:
-        logger.error(f'Erro inesperado ao criar pagamento via pix: {str(erro)}')
-        return jsonify({'erro': 'Erro inesperado ao criar pagamento via pix!'}), 500
+        logger.error(
+            f'request_id={g.request_id} | erro inesperado '\
+            f'ao criar pagamento via PIX: {str(erro)}')
+        return jsonify({'erro': 'Erro inesperado ao criar pagamento via PIX!'}), 500
+    
+
+
             
 
 app10 = Flask('API10')
