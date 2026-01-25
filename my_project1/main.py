@@ -243,6 +243,25 @@ with conexao() as cursor:
     if not cursor.fetchone():
         cursor.execute(
             'CREATE INDEX idx_pix_viagem_status ON pagamentos_pix(id_viagem, status)')
+        
+    cursor.execute(
+        "SHOW INDEX FROM pagamentos_pix WHERE Key_name = 'idx_pix_status_expirado'")
+    if not cursor.fetchone():
+        cursor.execute(
+            'CREATE INDEX idx_pix_status_expirado ON pagamentos_pix(status, expirado_em)')
+        
+    cursor.execute(
+        "SHOW INDEX FROM pagamentos_pix WHERE Key_name = 'idx_pix_passa_data'")
+    if not cursor.fetchone():
+        cursor.execute(
+            'CREATE INDEX idx_pix_passa_data ON' \
+            ' pagamentos_pix(id_passageiro, criado_em DESC)')
+        
+    cursor.execute(
+        "SHOW INDEX FROM pagamentos_pix WHERE Key_name = 'idx_pix_status_data'")
+    if not cursor.fetchone():
+        cursor.execute(
+            'CREATE INDEX idx_pix_status_data ON pagamentos_pix(status, criado_em DESC)')
 
     
     cursor.execute('''
@@ -2484,6 +2503,23 @@ def listar_pagamentos_pix_passageiro(id_passageiro):
         logger.info(
             f'request_id={g.request_id} | listando pagamentos '\
             f'PIX de passageiro com id={id_passageiro}...')
+        
+        if g.id_passageiro != id_passageiro:
+            logger.warning(f'request_id={g.request_id} | acesso não autorizado.')
+            return jsonify({'erro': 'Acesso não autorizado!'}), 403
+        
+        try:
+            page = int(request.args.get('page', 1))
+            limit = int(request.args.get('limit', 20))
+        except ValueError:
+            logger.warning('Parâmetros de páginação inválidos.')
+            return jsonify({'erro': 'Parâmetros de páginação inválidos!'}), 400
+
+        if page < 1 or limit < 1 or limit > 50:
+            logger.warning('Parâmetros de páginação inválidos.')
+            return jsonify({'erro': 'Parâmetros de páginação inválidos!'}), 400
+
+        offset = (page - 1) * limit
 
         with conexao() as cursor:
             cursor.execute(
@@ -2492,8 +2528,8 @@ def listar_pagamentos_pix_passageiro(id_passageiro):
                         "expira_em, expirado_em, criado_em, atualizado_em "\
                     "FROM pagamentos_pix WHERE id_passageiro = %s "\
                     "AND status IN ('confirmado', 'pendente', 'expirado') " \
-                    "ORDER BY criado_em DESC",
-                    (id_passageiro,))
+                    "ORDER BY criado_em DESC LIMIT %s OFFSET %s",
+                    (id_passageiro, limit, offset))
             
             dados = [{
                 'id': p[0],
@@ -2517,10 +2553,6 @@ def listar_pagamentos_pix_passageiro(id_passageiro):
                      'via PIX encontrado.')
                 return jsonify([]), 200
             
-            if g.id_passageiro != id_passageiro:
-                logger.warning(f'request_id={g.request_id} | acesso não autorizado.')
-                return jsonify({'erro': 'Acesso não autorizado!'}), 403
-            
             logger.info(
                 f'request_id={g.request_id} | listagem de pagamentos '\
                 'via PIX bem-sucedida.')
@@ -2541,6 +2573,10 @@ def buscar_pagamento_pix_passageiro(id_passageiro, id_pagamento_pix):
         logger.info(f'request_id={g.request_id} | '\
                      f'buscando pagamento PIX de passageiro com id={id_passageiro}')
         
+        if g.id_passageiro != id_passageiro:
+            logger.warning(f'request_id={g.request_id} | acesso não autorizado.')
+            return jsonify({'erro': 'Acesso não autorizado!'}), 403
+        
         with conexao() as cursor:
             cursor.execute('''
                 SELECT id, id_viagem, id_passageiro, txid, idempotency_key,
@@ -2557,10 +2593,6 @@ def buscar_pagamento_pix_passageiro(id_passageiro, id_pagamento_pix):
                                f'pagamento PIX id={id_pagamento_pix} não encontrado.')
                 return jsonify({'erro': 'Pagamento PIX não encontrado!'}), 404
             
-            if g.id_passageiro != id_passageiro:
-                logger.warning(f'request_id={g.request_id} | acesso não autorizado.')
-                return jsonify({'erro': 'Acesso não autorizado!'}), 403
-
             logger.info(f'request_id={g.request_id} | '\
                         f'busca de pagamento PIX id={id_pagamento_pix} bem-sucedida.')
             return jsonify({
@@ -2592,12 +2624,26 @@ def listar_pagamentos_pix_admin():
     try:
         logger.info(f'request_id={g.request_id} | listando pagamentos PIX...')
 
+        try:
+            page = int(request.args.get('page', 1))
+            limit = int(request.args.get('limit', 20))
+        except ValueError:
+            logger.warning('Parâmetros de páginação inválidos.')
+            return jsonify({'erro': 'Parâmetros de páginação inválidos!'}), 400
+
+        if page < 1 or limit < 1 or limit > 50:
+            logger.warning('Parâmetros de paginação inválidos.')
+            return jsonify({'erro': 'Parâmetros de paginação inválidos!'}), 400
+        
+        offset = (page - 1) * limit
+
         with conexao() as cursor:
             cursor.execute('''
                 SELECT id, id_viagem, id_passageiro, txid, idempotency_key,
                        valor, qr_code_payload, status, liquidado_em, expira_em,
                        expirado_em, criado_em, atualizado_em
-                    FROM pagamentos_pix ORDER BY criado_em DESC''')
+                    FROM pagamentos_pix ORDER BY criado_em DESC
+                    LIMIT %s OFFSET %s''', (limit, offset))
             
             dados = [{
                 'id': p[0],
@@ -3003,7 +3049,7 @@ def expirar_pagamento_pix_admin(id_pagamento_pix):
                       (id_pagamento_pix,))
                 
                 cursor.execute(
-                    "UPDATE movimentacoes_financeiros SET status = 'expirada'" \
+                    "UPDATE movimentacoes_financeiras SET status = 'expirada'" \
                     "   WHERE id_pagamento_pix = %s AND status = 'pendente'",
                         (id_pagamento_pix,))
                 
