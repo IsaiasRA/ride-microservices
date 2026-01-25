@@ -17,8 +17,7 @@ def gerar_qr_pix(
         chave_pix: str,
         valor: Decimal,
         txid: str,
-        nome: str,
-        cidade: str
+        nome: str
 ) -> str:
     '''
     Gera payload PIX Cópia e Cola conforme padrão BACEN (EMV-Co)
@@ -38,7 +37,6 @@ def gerar_qr_pix(
         _emv("54", valor) +
         _emv("58", "BR") +
         _emv("59", nome[:25]) +
-        _emv("60", cidade[:15]) +
         _emv("62", _emv("05", txid))
     )
 
