@@ -29,6 +29,7 @@ import re
 import mysql.connector
 import string
 import random
+import math
 import uuid
 
 
@@ -159,6 +160,10 @@ with conexao() as cursor:
     cursor.execute("SHOW INDEX FROM passageiros WHERE Key_name = 'idx_passa_data'")
     if not cursor.fetchone():
         cursor.execute('CREATE INDEX idx_passa_data ON passageiros(criado_em DESC)')
+
+    cursor.execute("SHOW INDEX FROM passageiros WHERE Key_name = 'idx_passa_status'")
+    if not cursor.fetchone():
+        cursor.execute('CREATE INDEX idx_passa_status ON passageiros(status)')
 
         
     cursor.execute('''
@@ -545,6 +550,10 @@ with conexao() as cursor:
     if not cursor.fetchone():
         cursor.execute(
             'CREATE INDEX idx_moto_data ON motoristas(criado_em DESC)')
+        
+    cursor.execute("SHOW INDEX FROM motoristas WHERE Key_name = 'idx_moto_status'")
+    if not cursor.fetchone():
+        cursor.execute('CREATE INDEX idx_moto_status ON motoristas(status)')
 
 
     cursor.execute('''
@@ -552,7 +561,7 @@ with conexao() as cursor:
                 id INT UNSIGNED PRIMARY KEY AUTO_INCREMENT,
                 id_passageiro INT UNSIGNED NOT NULL,
                 id_motorista INT UNSIGNED NOT NULL,
-                km DECIMAL(6, 2) NOT NULL CHECK(km > 0),
+                km DECIMAL(8, 2) NOT NULL CHECK(km > 0),
                 valor_por_km DECIMAL(10, 2) NOT NULL CHECK(valor_por_km > 0),
                 total DECIMAL(10, 2) NOT NULL CHECK(total > 0),
                 status ENUM('criada', 'em_andamento', 'aguardando_pagamento',
@@ -602,6 +611,8 @@ with conexao() as cursor:
             cidade VARCHAR(100) NOT NULL,
             estado CHAR(2) NOT NULL CHECK(LENGTH(TRIM(estado)) = 2),
             criado_em TIMESTAMP DEFAULT CURRENT_TIMESTAMP,
+            atualizado_em TIMESTAMP DEFAULT CURRENT_TIMESTAMP
+                ON UPDATE CURRENT_TIMESTAMP,
             
             CONSTRAINT fk_endereco_viagem
                 FOREIGN KEY (id_viagem)
@@ -625,28 +636,52 @@ def listar_passageiros_admin():
     try:
         logger.info('Listando passageiros...')
 
+        try:
+            page = int(request.args.get('page', 1))
+            limit = int(request.args.get('limit', 20))
+        except ValueError as erro:
+            logger.warning(f'Parâmetros de páginação inválidos: {str(erro)}')
+            return jsonify({'erro': 'Parâmetros de páginação inválidos!'}), 400
+        
+        if page < 1 or limit < 1 or limit > 50:
+            logger.warning(f'Parâmetros inválidos: page={page}, limit={limit}.')
+            return jsonify({'erro': 'Parâmetros de páginação inválidos!'}), 400
+
+        offset = (page - 1) * limit
+
         with conexao() as cursor:
+            cursor.execute('SELECT COUNT(*) FROM passageiros')
+            total = cursor.fetchone()[0]
+
             cursor.execute('''
-                SELECT id, nome, telefone, saldo,
-                       status, criado_em, atualizado_em
-                    FROM passageiros ORDER BY criado_em DESC''')
+                SELECT id, nome, telefone, status,
+                       criado_em, atualizado_em
+                    FROM passageiros ORDER BY criado_em DESC
+                    LIMIT %s OFFSET %s''', (limit, offset))
 
             dados = [{
                 'id': p[0],
                 'nome': p[1],
                 'telefone': p[2],
-                'saldo': p[3],
-                'status': p[4],
-                'criado_em': p[5],
-                'atualizado_em': p[6]
+                'status': p[3],
+                'criado_em': p[4],
+                'atualizado_em': p[5]
             } for p in cursor.fetchall()]
-
-            if not dados:
-                logger.warning(f'Nenhum passageiro cadastrado ainda.')
-                return jsonify([]), 200
+            
+            total_pages = math.ceil(total / limit) if limit else 0
 
             logger.info('Listagem de passageiros bem-sucedida.')
-            return jsonify(dados), 200
+            return jsonify({
+                'data': dados,
+                'pagination': {
+                    'page': page,
+                    'limit': limit,
+                    'total': total,
+                    'total_pages': total_pages,
+                    'has_next': page < total_pages,
+                    'has_prev': page > 1
+                }
+            }), 200
         
     except Exception as erro:
         logger.error(f'Erro inesperado ao listar passageiros: {str(erro)}')
@@ -662,8 +697,8 @@ def buscar_passageiro_admin(id):
 
         with conexao() as cursor:
             cursor.execute('''
-                SELECT id, nome, telefone, saldo,
-                       status, criado_em, atualizado_em
+                SELECT id, nome, telefone, status,
+                       criado_em, atualizado_em
                     FROM passageiros WHERE id = %s''', (id,))
             dado = cursor.fetchone()
 
@@ -676,10 +711,9 @@ def buscar_passageiro_admin(id):
                 'id': dado[0],
                 'nome': dado[1],
                 'telefone': dado[2],
-                'saldo': dado[3],
-                'status': dado[4],
-                'criado_em': dado[5],
-                'atualizado_em': dado[6]
+                'status': dado[3],
+                'criado_em': dado[4],
+                'atualizado_em': dado[5]
             }), 200
         
     except Exception as erro:
@@ -956,15 +990,13 @@ def adicionar_passageiro_admin():
         NORMALIZACOES = {
             'nome': lambda v: formatar_nome(v),
             'cpf': lambda v: str(v).strip(),
-            'telefone': lambda v: str(v).strip(),
-            'saldo': lambda v: Decimal(str(v)).quantize(Decimal('0.01')),
+            'telefone': lambda v: str(v).strip()
         }
 
         REGRAS = {
             'nome': lambda v: v != '',
             'cpf': lambda v: re.fullmatch(r'\d{11}', v) is not None,
-            'telefone': lambda v: re.fullmatch(r'\d{10,11}', v) is not None,
-            'saldo': lambda v: v >= 0
+            'telefone': lambda v: re.fullmatch(r'\d{10,11}', v) is not None
         }
 
         faltando = [c for c in REGRAS if c not in dados or dados[c] is None]
@@ -991,10 +1023,10 @@ def adicionar_passageiro_admin():
         with conexao() as cursor:
             cursor.execute('''
                 INSERT INTO passageiros (
-                    nome, cpf, telefone, saldo)
-                    VALUES (%s, %s, %s, %s)
+                    nome, cpf, telefone, status)
+                    VALUES (%s, %s, %s, 'ativo')
                 ''', (dados['nome'], dados['cpf'],
-                     dados['telefone'], dados['saldo'])
+                     dados['telefone'])
                 )
             
             novo_id = cursor.lastrowid
@@ -1018,14 +1050,12 @@ def atualizar_passageiro_admin(id):
 
         NORMALIZACOES = {
             'nome': lambda v: formatar_nome(v),
-            'telefone': lambda v: str(v).strip(),
-            'saldo': lambda v: Decimal(str(v)).quantize(Decimal('0.01'))
+            'telefone': lambda v: str(v).strip()
         }
 
         REGRAS = {
             'nome': lambda v: v != '',
-            'telefone': lambda v: re.fullmatch(r'\d{10,11}', v) is not None,
-            'saldo': lambda v: v >= 0
+            'telefone': lambda v: re.fullmatch(r'\d{10,11}', v) is not None
         }
 
         enviados = {k: v for k, v in dados.items() if k in REGRAS and v is not None}
@@ -1149,32 +1179,57 @@ def listar_motoristas_admin():
     try:
         logger.info('Listando motoristas...')
 
+        try:
+            page = int(request.args.get('page', 1))
+            limit = int(request.args.get('limit', 20))
+        except ValueError as erro:
+            logger.warning(f'Parâmetros de páginação inválidos: {str(erro)}')
+            return jsonify({'erro': 'Parâmetros de páginação inválidos!'}), 400
+        
+        if page < 1 or limit < 1 or limit > 50:
+            logger.warning(f'Parâmetros inválidos: page={page}, limit={limit}')
+            return jsonify({'erro': 'Parâmetros de páginação inválidos!'}), 400
+        
+        offset = (page - 1) * limit
+
         with conexao() as cursor:
+            cursor.execute('SELECT COUNT(*) FROM motoristas')
+            total = cursor.fetchone()[0]
+
             cursor.execute('''
-                SELECT id, nome, cnh, telefone, categoria_cnh,
+                SELECT id, nome, telefone, categoria_cnh,
                        placa, modelo_carro, ano_carro, status,
                        criado_em, atualizado_em
-                    FROM motoristas ORDER BY criado_em DESC''')
+                    FROM motoristas ORDER BY criado_em DESC
+                    LIMIT %s OFFSET %s''', (limit, offset))
+            
             dados = [{
                 'id': m[0],
                 'nome': m[1],
-                'cnh': m[2],
-                'telefone': m[3],
-                'categoria_cnh': m[4],
-                'placa': m[5],
-                'modelo_carro': m[6],
-                'ano_carro': m[7],
-                'status': m[8],
-                'criado_em': m[9],
-                'atualizado_em': m[10]
+                'telefone': m[2],
+                'categoria_cnh': m[3],
+                'placa': m[4],
+                'modelo_carro': m[5],
+                'ano_carro': m[6],
+                'status': m[7],
+                'criado_em': m[8],
+                'atualizado_em': m[9]
             } for m in cursor.fetchall()]
 
-            if not dados:
-                logger.warning('Nenhum motorista registrado ainda.')
-                return jsonify([]), 200
+            total_pages = math.ceil(total / limit) if limit else 0
 
             logger.info('Listagem de motoristas bem-sucedida.')
-            return jsonify(dados), 200
+            return jsonify({
+                'data': dados,
+                'pagination': {
+                    'page': page,
+                    'limit': limit,
+                    'total': total,
+                    'total_pages': total_pages,
+                    'has_next': page < total_pages,
+                    'has_prev': page > 1
+                }
+            }), 200
 
     except Exception as erro:
         logger.error(f'Erro inesperado ao listar motoristas: {str(erro)}')
@@ -1189,7 +1244,7 @@ def buscar_motorista_admin(id):
         logger.info(f'Buscando motorista com id={id}...')
         with conexao() as cursor:
             cursor.execute('''
-                SELECT id, nome, cnh, telefone, categoria_cnh,
+                SELECT id, nome, telefone, categoria_cnh,
                        placa, modelo_carro, ano_carro, status,
                        criado_em, atualizado_em
                     FROM motoristas WHERE id = %s''', (id,))
@@ -1199,19 +1254,18 @@ def buscar_motorista_admin(id):
                 logger.warning(f'Motorista {id} não encontrado.')
                 return jsonify({'erro': 'Motorista não encontrado!'}), 404
 
-            logger.info('Busca de motorista bem-sucedida.')
+            logger.info(f'Busca de motorista id={id} bem-sucedida.')
             return jsonify({
                 'id': dado[0],
                 'nome': dado[1],
-                'cnh': dado[2],
-                'telefone': dado[3],
-                'categoria_cnh': dado[4],
-                'placa': dado[5],
-                'modelo_carro': dado[6],
-                'ano_carro': dado[7],
-                'status': dado[8],
-                'criado_em': dado[9],
-                'atualizado_em': dado[10]
+                'telefone': dado[2],
+                'categoria_cnh': dado[3],
+                'placa': dado[4],
+                'modelo_carro': dado[5],
+                'ano_carro': dado[6],
+                'status': dado[7],
+                'criado_em': dado[8],
+                'atualizado_em': dado[9]
             }), 200
 
     except Exception as erro:
@@ -1274,8 +1328,8 @@ def adicionar_motorista_admin():
             cursor.execute('''
                 INSERT INTO motoristas
                     (nome, cnh, telefone, categoria_cnh,
-                     placa, modelo_carro, ano_carro)
-                     VALUES (%s, %s, %s, %s, %s, %s, %s)''',
+                     placa, modelo_carro, ano_carro, status)
+                     VALUES (%s, %s, %s, %s, %s, %s, %s, 'ativo')''',
                            (dados['nome'], dados['cnh'], dados['telefone'],
                             dados['categoria_cnh'], dados['placa'],
                             dados['modelo_carro'], dados['ano_carro']))
@@ -1442,11 +1496,28 @@ def listar_viagens_admin():
     try:
         logger.info('Listando viagens...')
 
+        try:
+            page = int(request.args.get('page', 1))
+            limit = int(request.args.get('limit', 20))
+        except ValueError as erro:
+            logger.warning(f'Parâmetros de páginação inválidos: {str(erro)}')
+            return jsonify({'erro': 'Parâmetros de páginação inválidos!'}), 400
+
+        if page < 1 or limit < 1 or limit > 50:
+            logger.warning('Parâmetros de páginação inválidos.')
+            return jsonify({'erro': 'Parâmetros de páginação inválidos!'}), 400
+        
+        offset = (page - 1) * limit
+
         with conexao() as cursor:
+            cursor.execute('SELECT COUNT(*) FROM viagens')
+            total = cursor.fetchone()[0]
+
             cursor.execute('''
                 SELECT id, id_passageiro, id_motorista, km, valor_por_km,
                        total, status, criado_em, atualizado_em
-                    FROM viagens ORDER BY criado_em DESC''')
+                    FROM viagens ORDER BY criado_em DESC
+                    LIMIT %s OFFSET %s''', (limit, offset))
             
             dados = [{
                 'id': v[0],
@@ -1460,12 +1531,20 @@ def listar_viagens_admin():
                 'atualizado_em': v[8]
             } for v in cursor.fetchall()]
 
-            if not dados:
-                logger.warning(f'Nenhum viagem encontrada.')
-                return jsonify([]), 200
+            total_pages = math.ceil(total / limit) if limit else 0
 
             logger.info(f'Listagem de viagens bem-sucedida.')
-            return jsonify(dados), 200
+            return jsonify({
+                'data': dados,
+                'pagination': {
+                    'page': page,
+                    'limit': limit,
+                    'total': total,
+                    'total_pages': total_pages,
+                    'has_next': page < total_pages,
+                    'has_prev': page > 1
+                }
+            }), 200
 
     except Exception as erro:
         logger.error(f'Erro inesperado ao listar viagens: {str(erro)}')
@@ -1532,7 +1611,7 @@ def criar_viagem_admin():
             return jsonify({'erro':
                 'Viagem deve ter exatamente uma origem e um destino!'}), 400
 
-        NORMALZACOES = {
+        NORMALZACOES_ENDERECOS = {
             'tipo': lambda v: str(v).strip().lower(),
             'rua': lambda v: str(v).strip(),
             'numero': lambda v: str(v).strip(),
@@ -1548,6 +1627,13 @@ def criar_viagem_admin():
             'bairro': lambda v: v != '',
             'cidade': lambda v: v != '',
             'estado': lambda v: re.fullmatch(r'[A-Z]{2}', v) is not None
+        }
+
+        NORMALIZACOES_VIAGENS = {
+            'id_passageiro': lambda v: int(v),
+            'id_motorista': lambda v: int(v),
+            'km': lambda v: Decimal(str(v)).quantize(Decimal('0.01')),
+            'valor_por_km': lambda v: Decimal(str(v)).quantize(Decimal('0.01'))
         }
 
         REGRAS_VIAGENS = {
@@ -1566,15 +1652,7 @@ def criar_viagem_admin():
         for campo, regra in REGRAS_VIAGENS.items():
             try:
                 valor = dados[campo]
-
-                if campo in ('id_passageiro', 'id_motorista'):
-                    valor = int(valor)
-                
-                elif campo in ('km', 'valor_por_km'):
-                    try:
-                        valor = Decimal(str(valor)).quantize(Decimal('0.01'))
-                    except InvalidOperation:
-                        raise ValueError
+                valor = NORMALIZACOES_VIAGENS[campo](valor)
         
                 if not regra(valor):
                     raise ValueError
@@ -1587,141 +1665,317 @@ def criar_viagem_admin():
                 return jsonify({'erro': f'Valor inválido para {campo}!'}), 400
 
         with conexao() as cursor:
-            try:
-                cursor.execute('START TRANSACTION')
+            cursor.execute('''
+                SELECT status FROM passageiros WHERE id = %s''',
+                        (dados['id_passageiro'],))
 
-                cursor.execute('''
-                    SELECT status FROM passageiros WHERE id = %s''',
-                            (dados['id_passageiro'],))
+            passageiro = cursor.fetchone()
 
-                passageiro = cursor.fetchone()
-
-                if not passageiro:
-                    logger.warning(
-                        f"Passageiro {dados['id_passageiro']} não encontrado.")
-                    raise NotFound('Passageiro não encontrado!')
-                
-                if passageiro[0] == 'bloqueado':
-                    logger.warning(f"Passageiro id={dados['id_passageiro']} bloqueado.")
-                    raise Conflict('Passageiro inativo para viagem!')
-                
-                cursor.execute('''
-                    SELECT id FROM viagens WHERE id_passageiro = %s
-                        AND status IN ('criada', 'em_andamento')
-                        FOR UPDATE''',
-                    (dados['id_passageiro'],))
-                
-                if cursor.fetchone():
-                    logger.warning(
-                        f'''Viagem de passageiro id={dados['id_passageiro']}
-                          já foi criada ou está em andamento.''')
-                    raise BadRequest(
-                        'Viagem de passageiro já foi criada ou está em andamento!')
-
-                cursor.execute('''
-                    SELECT status
-                        FROM motoristas WHERE id = %s''',
-                        (dados['id_motorista'],))
-                
-                motorista = cursor.fetchone()
-
-                if not motorista:
-                    logger.warning(
-                        f"Motorista {dados['id_motorista']} não encontrado.")
-                    raise NotFound('Motorista não encontrado!')
-                
-                if motorista[0] == 'bloqueado':
-                    logger.warning(f"Motorista id={dados['id_motorista']} bloqueado.")
-                    raise Conflict('Motorista inativo para viagem!')
-                
-                cursor.execute('''
-                    SELECT id FROM viagens WHERE id_motorista = %s
-                        AND status IN ('criada', 'em_andamento')
-                        FOR UPDATE''',
-                        (dados['id_motorista'],))
-                
-                if cursor.fetchone():
-                    logger.warning('Motorista já está em viagem.')
-                    raise BadRequest('Motorista já está em viagem!')
-
-                try:
-                    km = Decimal(str(dados['km'])).quantize(Decimal('0.01'))
-                    valor_por_km = Decimal(str(dados['valor_por_km'])).quantize(
-                        Decimal('0.01'))
-                except InvalidOperation as erro:
-                    logger.warning(f'Erro ao coletar dados: {str(erro)}')
-                    raise BadRequest('Erro ao coletar dados!')
-
-                total = (valor_por_km * km).quantize(Decimal('0.01'))
-
-                cursor.execute('''
-                        INSERT INTO viagens 
-                            (id_passageiro, id_motorista, km,
-                            valor_por_km, total, status) 
-                            VALUES (%s, %s, %s, %s, %s, 'criada')
-                        ''', (dados['id_passageiro'], dados['id_motorista'], km,
-                            valor_por_km, total))
-                
-                id_viagem = cursor.lastrowid
-
-                for endereco in dados['enderecos']:
-                    faltando = [c for c in REGRAS_ENDERECOS if c not in endereco
-                                or endereco[c] is None]
-                    
-                    if faltando:
-                        logger.warning(
-                            f"Campos obrigatórios no endereço: {', '.join(faltando)}")
-                        raise BadRequest(f'''Campos obrigatórios no endereço:
-                                        {', '.join(faltando)}''')
-                    
-                    for campo, regra in REGRAS_ENDERECOS.items():
-                        try:
-                            valor = endereco[campo]
-                            valor = NORMALZACOES[campo](valor)
-
-                            if not regra(valor):
-                                raise ValueError
-                            
-                            endereco[campo] = valor
-                        
-                        except Exception as erro:
-                            logger.warning(
-                                f'Valor inválido para {campo}: {endereco.get(campo)}')
-                            raise BadRequest(f'Valor inválido para {campo}!')
-
-                    cursor.execute('''
-                        INSERT INTO viagens_enderecos (id_viagem, tipo,
-                            rua, numero, bairro, cidade, estado)
-                            VALUES (%s, %s, %s, %s, %s, %s, %s)''',
-                            (id_viagem,
-                            endereco['tipo'],
-                            endereco['rua'],
-                            endereco['numero'],
-                            endereco['bairro'],
-                            endereco['cidade'],
-                            endereco['estado']))
-                    
-                cursor.execute('COMMIT')
-
-                logger.info(f'Viagem id={id_viagem} criada com sucesso.')
-                return jsonify({
-                    'mensagem': 'Viagem criada com sucesso!',
-                    'id': id_viagem,
-                    'total': total
-                }), 201
+            if not passageiro:
+                logger.warning(
+                    f"Passageiro {dados['id_passageiro']} não encontrado.")
+                return jsonify({'erro': 'Passageiro não encontrado!'}), 404
             
-            except Exception:
-                cursor.execute('ROLLBACK')
-                raise
+            if passageiro[0] == 'bloqueado':
+                logger.warning(f"Passageiro id={dados['id_passageiro']} bloqueado.")
+                return jsonify({'erro': 'Passageiro inativo para viagem!'}), 409
+            
+            cursor.execute('''
+                SELECT id FROM viagens WHERE id_passageiro = %s
+                    AND status IN ('criada', 'em_andamento', 'aguardando_pagamento')
+                    FOR UPDATE''',
+                (dados['id_passageiro'],))
+            
+            if cursor.fetchone():
+                logger.warning(
+                    f'''Viagem de passageiro id={dados['id_passageiro']}
+                        já existe.''')
+                return jsonify(
+                    {'erro': 'Viagem de passageiro já existe!'}
+                    ), 409
 
-    except (BadRequest, NotFound, Conflict) as erro:
-        logger.warning(f'Erro de válidação: {erro.description}')
-        return jsonify({'erro': erro.description}), erro.code
+            cursor.execute('''
+                SELECT status
+                    FROM motoristas WHERE id = %s''',
+                    (dados['id_motorista'],))
+            
+            motorista = cursor.fetchone()
+
+            if not motorista:
+                logger.warning(
+                    f"Motorista {dados['id_motorista']} não encontrado.")
+                return jsonify({'erro': 'Motorista não encontrado!'}), 404
+            
+            if motorista[0] == 'bloqueado':
+                logger.warning(f"Motorista id={dados['id_motorista']} bloqueado.")
+                return jsonify({'erro': 'Motorista inativo para viagem!'}), 409
+            
+            cursor.execute('''
+                SELECT id FROM viagens WHERE id_motorista = %s
+                    AND status IN ('criada', 'em_andamento', 'aguardando_pagamento')
+                    FOR UPDATE''',
+                    (dados['id_motorista'],))
+            
+            if cursor.fetchone():
+                logger.warning(
+                    f"Motorista id={dados['id_motorista']} não está disponível.")
+                return jsonify({'erro': 'Motorista não está disponível no momento!'}), 409
+
+            try:
+                km = Decimal(str(dados['km'])).quantize(Decimal('0.01'))
+                valor_por_km = Decimal(str(dados['valor_por_km'])).quantize(
+                    Decimal('0.01'))
+            except InvalidOperation as erro:
+                logger.warning(f'Erro ao válidar dados: {str(erro)}')
+                return jsonify({'erro': 'Erro ao válidar dados enviados!'}), 400
+
+            total = (valor_por_km * km).quantize(Decimal('0.01'))
+
+            cursor.execute('''
+                    INSERT INTO viagens 
+                        (id_passageiro, id_motorista, km,
+                        valor_por_km, total, status) 
+                        VALUES (%s, %s, %s, %s, %s, 'criada')
+                    ''', (dados['id_passageiro'], dados['id_motorista'], km,
+                        valor_por_km, total))
+            
+            id_viagem = cursor.lastrowid
+
+            for endereco in dados['enderecos']:
+                faltando = [c for c in REGRAS_ENDERECOS if c not in endereco
+                            or endereco[c] is None]
+                
+                if faltando:
+                    logger.warning(
+                        f"Campos obrigatórios no endereço: {', '.join(faltando)}")
+                    return jsonify({'erro': f'''Campos obrigatórios no endereço:
+                                    {', '.join(faltando)}'''}), 400
+                
+                for campo, regra in REGRAS_ENDERECOS.items():
+                    try:
+                        valor = endereco[campo]
+                        valor = NORMALZACOES_ENDERECOS[campo](valor)
+
+                        if not regra(valor):
+                            raise ValueError
+                        
+                        endereco[campo] = valor
+                    
+                    except Exception as erro:
+                        logger.warning(
+                            f'Valor inválido para {campo}: {endereco.get(campo)}')
+                        return jsonify({'erro': f'Valor inválido para {campo}!'}), 400
+
+                cursor.execute('''
+                    INSERT INTO viagens_enderecos (id_viagem, tipo,
+                        rua, numero, bairro, cidade, estado)
+                        VALUES (%s, %s, %s, %s, %s, %s, %s)''',
+                        (id_viagem,
+                        endereco['tipo'],
+                        endereco['rua'],
+                        endereco['numero'],
+                        endereco['bairro'],
+                        endereco['cidade'],
+                        endereco['estado']))
+
+            logger.info(f'Viagem id={id_viagem} criada com sucesso.')
+            return jsonify({
+                'mensagem': 'Viagem criada com sucesso!',
+                'id': id_viagem,
+                'total': total
+            }), 201
 
     except Exception as erro:
         logger.error(f'Erro inesperado ao criar viagem: {str(erro)}')
         return jsonify({'erro': 'Erro inesperado ao criar viagem!'}), 500
+    
 
+@app3.route('/admin/viagens/<int:id_viagem>/enderecos/origem', methods=['PATCH'])
+@limiter.limit('100 per hour')
+@rota_protegida(role='admin')
+def atualizar_endereco_origem_admin(id_viagem):
+    try:
+        logger.info(
+            f'Atualizando endereço de viagem id={id_viagem} do tipo origem...')
+        
+        dados = validar_json()
+
+        NORMALIZACOES = {
+            'rua': lambda v: str(v).strip(),
+            'numero': lambda v: str(v).strip(),
+            'bairro': lambda v: str(v).strip(),
+            'cidade': lambda v: formatar_nome(v),
+            'estado': lambda v: str(v).strip().upper()
+        }
+
+        REGRAS = {
+            'rua': lambda v: v != '',
+            'numero': lambda v: v != '',
+            'bairro': lambda v: v != '',
+            'cidade': lambda v: v != '',
+            'estado': lambda v: re.fullmatch(r'[A-Z]{2}', v) is not None
+        }
+
+        enviados = {k: v for k, v in dados.items() if k in REGRAS and v is not None}
+
+        if not enviados:
+            logger.warning(f"Nenhum campo enviado para a atualização.")
+            return jsonify({'erro': 'Envie ao menos um campo para atualizar!'}), 400
+        
+        for campo, valor in enviados.items():
+            try:
+                valor = NORMALIZACOES[campo](valor)
+
+                if not REGRAS[campo](valor):
+                    raise ValueError
+                
+                enviados[campo] = valor
+
+            except Exception:
+                logger.warning(f'Valor inválido para {campo}: {dados.get(campo)}')
+                return jsonify({'erro': f'Valor inválido para {campo}!'}), 400
+            
+        set_sql = f', '.join(f"{campo} = %s" for campo in enviados.keys())
+        valores = list(enviados.values()) + [id_viagem]
+        query = f"UPDATE viagens_enderecos SET {set_sql} "\
+                "WHERE id_viagem = %s AND tipo = 'origem'"
+
+        with conexao() as cursor:
+            cursor.execute(
+                "SELECT status FROM viagens WHERE id = %s FOR UPDATE",
+                 (id_viagem,))
+            
+            status = cursor.fetchone()
+
+            if not status:
+                logger.warning(f'Viagem id={id_viagem} não encontrada.')
+                return jsonify({'erro': 'Viagem não encontrada!'}), 404
+            
+            if status[0] != 'criada':
+                logger.warning(
+                    f'Endereço de viagem id={id_viagem} não pode ser alterada.')
+                return jsonify(
+                    {'erro': 'Endereço só pode ser alterado com a viagem criada!'}), 409
+            
+            cursor.execute(
+                "SELECT id FROM viagens_enderecos WHERE id_viagem = %s"
+                "   AND tipo = 'origem' FOR UPDATE",
+                (id_viagem,))
+
+            if not cursor.fetchone():
+                logger.warning(f'Endereço de viagem id={id_viagem} '\
+                               'do tipo origem não encontrado.')
+                return jsonify({
+                    'erro': 'Endereço de viagem do tipo origem não encontrado!'}), 404
+            
+            cursor.execute(query, valores)
+            
+            logger.info(
+                f'Endereço de viagem id={id_viagem} do tipo origem '\
+                 'atualizado com sucesso.')
+            return '', 204
+        
+    except Exception as erro:
+        logger.error(
+            'Erro inesperado ao atualizar endereço '\
+            f'de viagem do tipo origem: {str(erro)}')
+        return jsonify({
+            'erro': '''Erro inesperado ao atualizar
+              endereço de viagem do tipo origem!'''}), 500
+    
+
+@app3.route('/admin/viagens/<int:id_viagem>/enderecos/destino', methods=['PATCH'])
+@limiter.limit('100 per hour')
+@rota_protegida(role='admin')
+def atualizar_endereco_destino_admin(id_viagem):
+    try:
+        logger.info(
+            f'Atualizando endereço de viagem id={id_viagem} do tipo destino...')
+
+        dados = validar_json()
+
+        NORMALIZACOES = {
+            'rua': lambda v: str(v).strip(),
+            'numero': lambda v: str(v).strip(),
+            'bairro': lambda v: str(v).strip(),
+            'cidade': lambda v: formatar_nome(v),
+            'estado': lambda v: str(v).strip().upper()
+        }
+
+        REGRAS = {
+            'rua': lambda v: v != '',
+            'numero': lambda v: v != '',
+            'bairro': lambda v:  v != '',
+            'cidade': lambda v: v != '',
+            'estado': lambda v: re.fullmatch(r'[A-Z]{2}', v) is not None
+        }
+
+        enviados = {k: v for k, v in dados.items() if k in REGRAS and v is not None}
+
+        if not enviados:
+            logger.warning('Nenhum campo enviado para a atualização.')
+            return jsonify({'erro': 'Envie ao menos um campo para atualizar!'}), 400
+        
+        for campo, valor in enviados.items():
+            try:
+                valor = NORMALIZACOES[campo](valor)
+
+                if not REGRAS[campo](valor):
+                    raise ValueError
+
+                enviados[campo] = valor
+
+            except Exception:
+                logger.warning(f'Valor inválido para {campo}: {dados.get(campo)}.')
+                return jsonify({'erro': f'Valor inválido para {campo}!'}), 400
+            
+        set_sql = f', '.join(f"{campo} = %s" for campo in enviados.keys())
+        valores = list(enviados.values()) + [id_viagem]
+        query = f"UPDATE viagens_enderecos SET {set_sql} "\
+                    "WHERE id_viagem = %s AND tipo = 'destino'"
+        
+        with conexao() as cursor:
+            cursor.execute(
+                'SELECT status FROM viagens WHERE id = %s FOR UPDATE', 
+                (id_viagem,))
+            
+            status = cursor.fetchone()
+
+            if not status:
+                logger.warning(f'Viagem id={id_viagem} não encontrada.')
+                return jsonify({'erro': 'Viagem não encontrada!'}), 404
+            
+            if status[0] != 'criada':
+                logger.warning(
+                    f'Endereço de viagem id={id_viagem} não pode ser alterada.')
+                return jsonify(
+                    {'erro': 'Endereço só pode ser alterado com a viagem criada!'}), 409
+            
+            cursor.execute(
+                "SELECT id FROM viagens_enderecos WHERE id_viagem = %s"
+                "  AND tipo = 'destino' FOR UPDATE", 
+                (id_viagem,))
+            
+            if not cursor.fetchone():
+                logger.warning(
+                    f'Endereço de viagem id={id_viagem} '\
+                    'do tipo destino não encontrado.')
+                return jsonify(
+                    {'erro': 'Endereço de viagem do tipo destino não encontrado.'}), 404
+            
+            cursor.execute(query, valores)
+
+            logger.info(f'Endereço de viagem id={id_viagem} '\
+                        'do tipo destino atualizado com sucesso.')
+            return '', 204
+    
+    except Exception as erro:
+        logger.error('Erro inesperado ao atualizar endereço '\
+                     f'de viagem do tipo destino: {str(erro)}')
+        return jsonify(
+            {'erro': '''Erro inesperado ao atualizar endereço
+                        de viagem do tipo destino!'''}), 500
+        
 
 @app3.route('/admin/viagens/<int:id>/cancelar', methods=['PATCH'])
 @limiter.limit('100 per hour')
@@ -1793,35 +2047,23 @@ def aguardando_pagamento_viagem_admin(id):
         logger.info(f'Aguardando pagamento de viagem com id={id}...')
 
         with conexao() as cursor:
-            try:
-                cursor.execute('START TRANSACTION')
-
-                cursor.execute(
-                    "UPDATE viagens SET status = 'aguardando_pagamento' WHERE id = %s"\
-                        "AND status = 'em_andamento'",
-                    (id,))
-                
-                if cursor.rowcount == 0:
-                    cursor.execute('SELECT id FROM viagens WHERE id = %s', (id,))
-                    if not cursor.fetchone():
-                        logger.warning(f'Viagem id={id} não encontrada.')
-                        raise NotFound('Viagem não encontrada!')
-                    logger.warning(f'Viagem id={id} não está em_andamento.')
-                    raise Conflict(
-                        'Viagem deve estar em_andamento para aguardar pagamento!')
-                
-                cursor.execute('COMMIT')
-
-            except Exception:
-                cursor.execute('ROLLBACK')
-                raise
+            cursor.execute(
+                "UPDATE viagens SET status = 'aguardando_pagamento' WHERE id = %s"\
+                    "AND status = 'em_andamento'",
+                (id,))
+            
+            if cursor.rowcount == 0:
+                cursor.execute('SELECT id FROM viagens WHERE id = %s', (id,))
+                if not cursor.fetchone():
+                    logger.warning(f'Viagem id={id} não encontrada.')
+                    return jsonify({'erro': 'Viagem não encontrada!'}), 404
+                logger.warning(f'Viagem id={id} não está em_andamento.')
+                return jsonify(
+                    {'erro': 'Viagem deve estar em_andamento para aguardar pagamento!'}
+                    ), 409
                 
             logger.info(f'Viagem id={id} aguardando pagamento.')
             return '', 204
-        
-    except (Conflict, NotFound) as erro:
-        logger.warning(f'Erro de válidação: {erro.description}')
-        return jsonify({'erro': erro.description}), erro.code
             
     except Exception as erro:
         logger.error(f'Erro inesperado ao aguardar pagamento de viagem: {str(erro)}')
