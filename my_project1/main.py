@@ -2254,7 +2254,7 @@ register_erro_handlers(app3)
 app4 = Flask('API4')
 
 
-@app4.route('/passageiros/<int:id_passageiro>/pagamentos/pix', methods=['GET'])
+@app4.route('/pagamentos/pix/passageiros/<int:id_passageiro>', methods=['GET'])
 @limiter.limit('100 per hour')
 @rota_protegida
 def listar_pagamentos_pix_passageiro(id_passageiro):
