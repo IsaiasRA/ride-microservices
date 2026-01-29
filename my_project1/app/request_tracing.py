@@ -28,6 +28,10 @@ def add_request_id_header(response):
     return response
 
 
+def get_request_id():
+    return getattr(g, 'request_id', 'no-request')
+
+
 for app in (app1, app2, app3, app4):
     app.before_request(attach_request_id)
     app.after_request(add_request_id_header)

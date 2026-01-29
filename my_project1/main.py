@@ -20,6 +20,7 @@ from app.brute_force import (ip_bloqueado,
                                  limpar_falhas,
                                   limiter)
 from app.gerador_qr_code import gerar_qr_pix
+from app.request_tracing import get_request_id
 from decimal import Decimal, InvalidOperation
 from datetime import datetime, timezone, timedelta
 import threading
@@ -38,6 +39,9 @@ logger = logging.getLogger(__name__)
 
 
 app1 = Flask('API1')
+
+
+request_id = get_request_id()
 
 
 limiter.init_app(app1)
@@ -94,6 +98,8 @@ with conexao() as cursor:
                 id INT UNSIGNED PRIMARY KEY AUTO_INCREMENT,
                 usuario VARCHAR(100) NOT NULL UNIQUE,
                 senha_hash VARCHAR(255) NOT NULL,
+                role ENUM('admin', 'passageiro', 'motorista') NOT NULL,
+                ativo BOOLEAN DEFAULT TRUE,
                 criado_em TIMESTAMP DEFAULT CURRENT_TIMESTAMP
             ) ENGINE = InnoDB DEFAULT CHARSET = utf8mb4 COLLATE = utf8mb4_unicode_ci;
         ''')
@@ -631,23 +637,28 @@ with conexao() as cursor:
 
 @app1.route('/admin/passageiros', methods=['GET'])
 @limiter.limit('100 per hour')
-@rota_protegida(role='admin')
+@rota_protegida('passageiro', 'admin')
 def listar_passageiros_admin():
+    request_id = get_request_id()
     try:
-        logger.info(f'[request_id={g.request_id}] Listando passageiros...')
+        logger.info(
+            '[request_id=%s] Listando passageiros...', 
+            request_id)
 
         try:
             page = int(request.args.get('page', 1))
             limit = int(request.args.get('limit', 20))
         except ValueError as erro:
             logger.warning(
-                f'[request_id={g.request_id}] Parâmetros '\
-                f'de páginação inválidos: {str(erro)}')
+                '[request_id=%s] Parâmetros de páginação inválidos: %s', 
+                request_id, erro)
             return jsonify({'erro': 'Parâmetros de páginação inválidos!'}), 400
         
         if page < 1 or limit < 1 or limit > 50:
-            logger.warning(f'[request_id={g.request_id}] Parâmetros '\
-                           f'inválidos: page={page}, limit={limit}.')
+            logger.warning(
+                '[request_id=%s] Parâmetros '\
+                'inválidos: page=%s, limit=%s.', 
+                request_id, page, limit)
             return jsonify({'erro': 'Parâmetros de páginação inválidos!'}), 400
 
         offset = (page - 1) * limit
@@ -674,7 +685,8 @@ def listar_passageiros_admin():
             total_pages = math.ceil(total / limit) if limit else 0
 
             logger.info(
-                f'[request_id={g.request_id}] Listagem de passageiros bem-sucedida.')
+                '[request_id=%s] Listagem de passageiros bem-sucedida.', 
+                request_id)
             return jsonify({
                 'data': dados,
                 'pagination': {
@@ -688,19 +700,21 @@ def listar_passageiros_admin():
             }), 200
         
     except Exception:
-        logger.error(f'[request_id={g.request_id}] Erro inesperado '\
-                     f'ao listar passageiros.', exc_info=True)
+        logger.error(
+            '[request_id=%s] Erro inesperado '\
+            'ao listar passageiros.', request_id, exc_info=True)
         return jsonify({'erro': 'Erro inesperado ao listar passageiros!'}), 500
 
 
 @app1.route('/admin/passageiros/<int:id_passageiro>', methods=['GET'])
 @limiter.limit('100 per hour')
-@rota_protegida(role='admin')
+@rota_protegida('passageiro', 'admin')
 def buscar_passageiro_admin(id_passageiro):
+    request_id = get_request_id()
     try:
         logger.info(
-            f'[request_id={g.request_id}] Buscando '\
-            f'passageiro id={id_passageiro}...')
+            '[request_id=%s] Buscando passageiro id=%s...', 
+            request_id, id_passageiro)
 
         with conexao() as cursor:
             cursor.execute('''
@@ -711,13 +725,13 @@ def buscar_passageiro_admin(id_passageiro):
 
             if not dado:
                 logger.warning(
-                    f'[request_id={g.request_id}] Passageiro '\
-                    f'id={id_passageiro} não encontrado.')
+                    '[request_id=%s] Passageiro id=%s não encontrado.', 
+                    request_id, id_passageiro)
                 return jsonify({'erro': 'Passageiro não encontrado!'}), 404
 
             logger.info(
-                f'[request_id={g.request_id}] Busca de passageiro '\
-                f'id={id_passageiro} bem-sucedida.')
+                '[request_id=%s] Busca de passageiro id=%s bem-sucedida.', 
+                request_id, id_passageiro)
             return jsonify({
                 'id': dado[0],
                 'nome': dado[1],
@@ -729,34 +743,46 @@ def buscar_passageiro_admin(id_passageiro):
         
     except Exception:
         logger.error(
-            f'[request_id={g.request_id}] Erro inesperado '\
-            f'ao buscar passageiros.', exc_info=True)
+            '[request_id=%s] Erro inesperado '\
+            'ao buscar passageiros.', request_id, exc_info=True)
         return jsonify({'erro': 'Erro inesperado ao buscar passageiros!'}), 500
 
 
 @app1.route('/register', methods=['POST'])
 @limiter.limit('3 per minute')
 def register():
+    request_id = get_request_id()
     try:
-        logger.info(f'[request_id={g.request_id}] Registrando usuário...')
+        logger.info(
+            '[request_id=%s] Registrando usuário...', 
+            request_id)
 
         dados = validar_json()
 
+        NORMALIZACOES = {
+            'usuario': lambda v: str(v).strip(),
+            'senha': lambda v: str(v).strip(),
+            'role': lambda v: str(v).strip().lower()
+        }
+
         REGRAS = {
             'usuario': lambda v: v != '',
-            'senha': lambda v: v != ''
+            'senha': lambda v: v != '',
+            'role': lambda v: v in ('admin', 'passageiro', 'motorista')
         }
 
         faltando = [c for c in REGRAS if c not in dados]
 
         if faltando:
-            logger.warning(f"[request_id={g.request_id}] "\
-                           f"Campos obrigatórios: {', '.join(faltando)}")
+            logger.warning(
+                "[request_id=%s] Campos obrigatórios: %s", 
+                request_id, ', '.join(faltando))
             return jsonify({'erro': f"Campos obrigatórios: {', '.join(faltando)}"}), 400
         
         for campo, regra in REGRAS.items():
             try:
-                valor = str(dados[campo]).strip()
+                valor = dados[campo]
+                valor = NORMALIZACOES[campo](valor)
 
                 if not regra(valor):
                     raise ValueError
@@ -764,8 +790,9 @@ def register():
                 dados[campo] = valor
 
             except Exception:
-                logger.warning(f'[request_id={g.request_id}] Valor '\
-                               f'inválido para {campo}: {dados.get(campo)}')
+                logger.warning(
+                    '[request_id=%s] Valor inválido para %s: %s', 
+                    request_id, campo, dados.get(campo))
                 return jsonify({'erro': f'Valor inválido para {campo}!'}), 400
             
         with conexao() as cursor:
@@ -773,35 +800,45 @@ def register():
                            (dados['usuario'],))
             
             if cursor.fetchone():
-                logger.warning(f'[request_id={g.request_id}] Usuário existente.')
+                logger.warning(
+                    '[request_id=%s] Usuário existente.', 
+                    request_id)
                 return jsonify({'erro': 'Usuário já existe!'}), 409
             
             criar_usuario(
                 cursor,
                 dados['usuario'],
-                dados['senha']
+                dados['senha'],
+                dados['role']
             )
             
-            logger.info(f'[request_id={g.request_id}] Usuário criado.')
+            logger.info(
+                '[request_id=%s] Usuário criado.', 
+                request_id)
             return jsonify({'mensagem': 'Usuário criado com sucesso.'}), 201
         
     except Exception:
         logger.error(
-            f'[request_id={g.request_id}] Erro inesperado '\
-            f'ao registrar usuário.', exc_info=True)
+            '[request_id=%s] Erro inesperado '\
+            'ao registrar usuário.', request_id, exc_info=True)
         return jsonify({'erro': 'Erro inesperado ao registrar usuário!'}), 500
 
 
 @app1.route('/login', methods=['POST'])
 @limiter.limit('5 per minute')
 def login():
+    request_id = get_request_id()
     try:
-        logger.info(f'[request_id={g.request_id}] Gerando tokens...')
+        logger.info(
+            '[request_id=%s] Gerando tokens...', 
+            request_id)
 
         ip = request.headers.get('X-Forwarded-For', request.remote_addr)
 
         if ip_bloqueado(ip):
-            logger.warning(f'[request_id={g.request_id}] IP bloqueado por brute force.')
+            logger.warning(
+                '[request_id=%s] IP bloqueado por brute force.', 
+                request_id)
             return jsonify(
                 {'erro': 'Muitas tentativas de login. Tente novamente mais tarde'
             }), 429
@@ -817,8 +854,8 @@ def login():
 
         if faltando:
             logger.warning(
-                f"[request_id={g.request_id}] "\
-                f"Campos obrigatórios: {', '.join(faltando)}")
+                "[request_id=%s] Campos obrigatórios: %s", 
+                request_id, ', '.join(faltando))
             return jsonify({'erro': f"Campos obrigatórios: {', '.join(faltando)}"}), 400
 
         for campo, regra in REGRAS.items():
@@ -832,8 +869,8 @@ def login():
 
             except Exception:
                 logger.warning(
-                    f'[request_id={g.request_id}] Valor '\
-                    f'inválido para {campo}: {dados.get(campo)}')
+                    '[request_id=%s] Valor inválido para %s: %s', 
+                    request_id, campo, dados.get(campo))
                 return jsonify({'erro': f'Valor inválido para {campo}!'}), 400
 
         with conexao() as cursor:
@@ -846,7 +883,8 @@ def login():
 
             if not usuario:
                 logger.warning(
-                    f'[request_id={g.request_id}] Falha de autenticação no login.')
+                    '[request_id=%s] Falha de autenticação no login.', 
+                    request_id)
                 registrar_falha(ip)
                 return jsonify({'erro': 'Falha de autenticação no login!'}), 401
             
@@ -857,7 +895,8 @@ def login():
                 senha_hash.encode()
             ):
                 logger.warning(
-                    f'[request_id={g.request_id}] Falha de autenticação no login.')
+                    '[request_id=%s] Falha de autenticação no login.', 
+                    request_id)
                 registrar_falha(ip)
                 return jsonify({'erro':'Falha de autenticação no login!'}), 401
             
@@ -891,21 +930,26 @@ def login():
 
     except Exception:
         logger.error(
-            f'[request_id={g.request_id}] Erro inesperado '\
-            f'ao gerar token.', exc_info=True)
+            '[request_id=%s] Erro inesperado '\
+            'ao gerar token.', request_id, exc_info=True)
         return jsonify({'erro': 'Erro inesperado ao gerar token!'}), 500
 
 
 @app1.route('/refresh', methods=['POST'])
 @limiter.limit('10 per minute')
 def refresh():
+    request_id = get_request_id()
     try:
-        logger.info(f'[request_id={g.request_id}] Gerando refresh token...')
+        logger.info(
+            '[request_id=%s] Gerando refresh token...', 
+            request_id)
 
         refresh_token = request.cookies.get('refresh_token')
 
         if not refresh_token:
-            logger.warning(f'[request_id={g.request_id}] Refresh token não enviado.')
+            logger.warning(
+                '[request_id=%s] Refresh token não enviado.', 
+                request_id)
             return jsonify({'erro': 'Refresh token não enviado!'}), 401
 
         payload, status = validar_token(refresh_token, token_type='refresh')
@@ -926,8 +970,9 @@ def refresh():
             registro = refresh_valido(cursor, refresh_token)
 
             if not registro:
-                logger.warning(f'[request_id={g.request_id}] Refresh '\
-                                'token revogado ou inexistente.')
+                logger.warning(
+                    '[request_id=%s] Refresh token revogado ou inexistente.', 
+                    request_id)
                 response = jsonify({'erro': 'Refresh token inválido ao revogar!'})
 
                 response.set_cookie(
@@ -968,21 +1013,27 @@ def refresh():
             return response, 200
 
     except Exception:
-        logger.error(f'[request_id={g.request_id}] Erro inesperado '\
-                    f'ao renovar token.', exc_info=True)
+        logger.error(
+            '[request_id=%s] Erro inesperado '\
+            'ao renovar token.', request_id, exc_info=True)
         return jsonify({'erro': 'Erro inesperado ao renovar token!'}), 500
 
 
 @app1.route('/logout', methods=['POST'])
 @limiter.limit('10 per minute')
 def logout():
+    request_id = get_request_id()
     try:
-        logger.info(f'[request_id={g.request_id}] Revogando refresh tokens...')
+        logger.info(
+            '[request_id=%s] Revogando refresh tokens...', 
+            request_id)
 
         refresh_token = request.cookies.get('refresh_token')
         
         if not refresh_token:
-            logger.warning(f'[request_id={g.request_id}] Refresh token não enviado.')
+            logger.warning(
+                '[request_id=%s] Refresh token não enviado.', 
+                request_id)
             return jsonify({'erro':'Refresh token não enviado!'}), 401
 
         payload, status =  validar_token(refresh_token, token_type='refresh')
@@ -1006,17 +1057,20 @@ def logout():
     
     except Exception:
         logger.error(
-            f'[request_id={g.request_id}] '\
-            f'Erro inesperado no logout.', exc_info=True)
+            '[request_id=%s] Erro inesperado no logout.', 
+            request_id, exc_info=True)
         return jsonify({'erro': 'Erro inesperado no logout!'}), 500
 
 
 @app1.route('/admin/passageiros', methods=['POST'])
 @limiter.limit('100 per hour')
-@rota_protegida(role='admin')
+@rota_protegida('passageiro', 'admin')
 def adicionar_passageiro_admin():
+    request_id = get_request_id()
     try:
-        logger.info(f'[request_id={g.request_id}] Adicionando passageiro...')
+        logger.info(
+            '[request_id=%s] Adicionando passageiro...', 
+            request_id)
 
         dados = validar_json()
 
@@ -1035,8 +1089,9 @@ def adicionar_passageiro_admin():
         faltando = [c for c in REGRAS if c not in dados or dados[c] is None]
 
         if faltando:
-            logger.warning(f"[request_id={g.request_id}] "\
-                           f"Campos obrigatórios: {', '.join(faltando)}")
+            logger.warning(
+                "[request_id=%s] Campos obrigatórios: %s", 
+                request_id, ', '.join(faltando))
             return jsonify({'erro': f"Campos obrigatórios: {', '.join(faltando)}"}), 400
 
         for campo, regra in REGRAS.items():
@@ -1051,8 +1106,8 @@ def adicionar_passageiro_admin():
 
             except Exception:
                 logger.warning(
-                    f'[request_id={g.request_id}] Valor inválido '\
-                    f'para {campo}: {dados.get(campo)}')
+                    '[request_id=%s] Valor inválido para %s: %s', 
+                    request_id, campo, dados.get(campo))
                 return jsonify({'erro': f'Valor inválido para {campo}'}), 400
 
         with conexao() as cursor:
@@ -1066,25 +1121,27 @@ def adicionar_passageiro_admin():
             
             novo_id = cursor.lastrowid
             logger.info(
-                f'[request_id={g.request_id}] Passageiro '\
-                f'id={novo_id} adicionado com sucesso.')
+                '[request_id=%s] Passageiro id=%s adicionado com sucesso.', 
+                request_id, novo_id)
             return jsonify({'mensagem': 'Passageiro adicionado com sucesso!',
                             'id': novo_id}), 201
 
     except Exception:
         logger.error(
-            f'[request_id={g.request_id}] Erro inesperado '\
-            f'ao adicionar passageiro.', exc_info=True)
+            '[request_id=%s] Erro inesperado ao adicionar passageiro.', 
+            request_id, exc_info=True)
         return jsonify({'erro': 'Erro inesperado ao adicionar passageiro!'}), 500
 
 
 @app1.route('/admin/passageiros/<int:id_passageiro>', methods=['PATCH'])
 @limiter.limit('100 per hour')
-@rota_protegida(role='admin')
+@rota_protegida('passageiro', 'admin')
 def atualizar_passageiro_admin(id_passageiro):
+    request_id = get_request_id()
     try:
-        logger.info(f'[request_id={g.request_id}] Atualizando '\
-                    f'passageiro id={id_passageiro}...')
+        logger.info(
+            '[request_id=%s] Atualizando passageiro id=%s...', 
+            request_id, id_passageiro)
 
         dados = validar_json()
 
@@ -1102,8 +1159,8 @@ def atualizar_passageiro_admin(id_passageiro):
 
         if not enviados:
             logger.warning(
-                f'[request_id={g.request_id}] Nenhum '\
-                'campo enviado para a atualização.')
+                '[request_id=%s] Nenhum campo enviado para a atualização.', 
+                request_id)
             return jsonify({'erro': 'Envie ao menos um campo para atualizar!'}), 400
 
         for campo, valor in enviados.items():
@@ -1117,8 +1174,8 @@ def atualizar_passageiro_admin(id_passageiro):
 
             except Exception:
                 logger.warning(
-                    f'[request_id={g.request_id}] Valor inválido '\
-                    f'para {campo}: {dados.get(campo)}')
+                    '[request_id=%s] Valor inválido para %s: %s', 
+                    request_id, campo, dados.get(campo))
                 return jsonify({'erro': f'Valor inválido para {campo}!'}), 400
 
         set_sql = ", ".join(f"{campo} = %s" for campo in enviados.keys())
@@ -1132,35 +1189,40 @@ def atualizar_passageiro_admin(id_passageiro):
                 cursor.execute(
                     'SELECT id FROM passageiros WHERE id = %s',
                     (id_passageiro,))
+                
                 if not cursor.fetchone():
                     logger.warning(
-                        f'[request_id={g.request_id}] Passageiro '\
-                        f'id={id_passageiro} não encontrado.')
+                        '[request_id=%s] Passageiro id=%s não encontrado.', 
+                        request_id, id_passageiro)
                     return jsonify({'erro': 'Passageiro não encontrado!'}), 404
-                logger.warning(f'[request_id={g.request_id}] Passageiro bloqueado.')
+                
+                logger.warning(
+                    '[request_id=%s] Passageiro id=%s bloqueado.', 
+                    request_id, id_passageiro)
                 return jsonify(
                     {'erro': 'Passageiro bloqueado não pode ser atualizado!'}), 409
 
             logger.info(
-                f'[request_id={g.request_id}] Passageiro '\
-                f'id={id_passageiro} atualizado com sucesso.')
+                '[request_id=%s] Passageiro id=%s atualizado com sucesso.', 
+                request_id, id_passageiro)
             return '', 204
 
     except Exception:
         logger.error(
-            f'[request_id={g.request_id}] Erro inesperado '\
-            f'ao atualizar passageiro:', exc_info=True)
+            '[request_id=%s] Erro inesperado '\
+            'ao atualizar passageiro:', request_id,  exc_info=True)
         return jsonify({'erro': 'Erro inesperado ao atualizar passageiro!'}), 500
 
 
 @app1.route('/admin/passageiros/<int:id_passageiro>/bloquear', methods=['PATCH'])
 @limiter.limit('100 per hour')
-@rota_protegida(role='admin')
+@rota_protegida('passageiro', 'admin')
 def bloquear_passageiro_admin(id_passageiro):
+    request_id = get_request_id()
     try:
         logger.info(
-            f'[request_id={g.request_id}] Bloqueando '\
-            f'passageiro com id={id_passageiro}...')
+            '[request_id=%s] Bloqueando passageiro id=%s...', 
+            request_id, id_passageiro)
         with conexao() as cursor:
             cursor.execute(
                 'SELECT status FROM passageiros WHERE id = %s', (id_passageiro,))
@@ -1169,39 +1231,40 @@ def bloquear_passageiro_admin(id_passageiro):
 
             if not passageiro:
                 logger.warning(
-                    f'[request_id={g.request_id}] Passageiro '\
-                    f'id={id_passageiro} não encontrado.')
+                    '[request_id=%s] Passageiro id=%s não encontrado.', 
+                    request_id, id_passageiro)
                 return jsonify({'erro': 'Passageiro não encontrado!'}), 404
             
             if passageiro[0] == 'bloqueado':
                 logger.warning(
-                    f'[request_id={g.request_id}] Passageiro '\
-                    f'id={id_passageiro} já foi bloqueado.')
+                    '[request_id=%s] Passageiro id=%s já foi bloqueado.', 
+                    request_id, id_passageiro)
                 return jsonify({'erro': 'Passageiro já foi bloqueado!'}), 409
             
             cursor.execute(
                 "UPDATE passageiros SET status = 'bloqueado' WHERE id = %s",
                 (id_passageiro,))
             logger.info(
-                f'[request_id={g.request_id}] Passageiro '\
-                 'bloqueado com sucesso.')
+                '[request_id=%s] Passageiro id=%s bloqueado com sucesso.', 
+                request_id, id_passageiro)
             return '', 204
         
     except Exception:
         logger.error(
-            f'[request_id={g.request_id}] Erro inesperado '\
-            f'ao bloquear passageiro:', exc_info=True)
+            '[request_id=%s] Erro inesperado '\
+            'ao bloquear passageiro:', request_id, exc_info=True)
         return jsonify({'erro': 'Erro inesperado ao bloquear passageiro!'}), 500
 
 
 @app1.route('/admin/passageiros/<int:id_passageiro>/reativar', methods=['PATCH'])
 @limiter.limit('100 per hour')
-@rota_protegida(role='admin')
+@rota_protegida('passageiro', 'admin')
 def reativar_passageiro_admin(id_passageiro):
+    request_id = get_request_id()
     try:
         logger.info(
-            f'[request_id={g.request_id}] Reativando '\
-            f'passageiro com id={id_passageiro}...')
+            '[request_id=%s] Reativando passageiro com id=%s...', 
+            request_id, id_passageiro)
         with conexao() as cursor:
             cursor.execute(
                 'SELECT status FROM passageiros WHERE id = %s', (id_passageiro,))
@@ -1210,14 +1273,14 @@ def reativar_passageiro_admin(id_passageiro):
 
             if not passageiro:
                 logger.warning(
-                    f'[request_id={g.request_id}] Passageiro '\
-                    f'id={id_passageiro} não encontrado.')
+                    '[request_id=%s] Passageiro id=%s não encontrado.', 
+                    request_id, id_passageiro)
                 return jsonify({'erro': 'Passsageiro não encontrado!'}), 404
             
             if passageiro[0] == 'ativo':
                 logger.warning(
-                    f'[request_id={g.request_id}] Passageiro '\
-                    f'id={id_passageiro} já foi ativado.')
+                    '[request_id=%s] Passageiro id=%s já foi ativado.', 
+                    request_id, id_passageiro)
                 return jsonify({'erro': 'Passageiro já foi ativado!'}), 409
             
             cursor.execute(
@@ -1225,14 +1288,14 @@ def reativar_passageiro_admin(id_passageiro):
                 (id_passageiro,))
             
             logger.info(
-                f'[request_id={g.request_id}] Passageiro '\
-                f'id={id_passageiro} reativado com sucesso.')
+                '[request_id=%s] Passageiro id=%s reativado com sucesso.', 
+                request_id, id_passageiro)
             return '', 204
 
     except Exception:
         logger.error(
-            f'[request_id={g.request_id}] Erro inesperado '\
-            f'ao reativar passageiro:', exc_info=True)
+            '[request_id=%s] Erro inesperado '\
+            'ao reativar passageiro:', request_id, exc_info=True)
         return jsonify({'erro': 'Erro inesperado ao reativar passageiro!'}), 500
 
 
@@ -1244,7 +1307,7 @@ app2 = Flask('API2')
 
 @app2.route('/admin/motoristas', methods=['GET'])
 @limiter.limit('100 per hour')
-@rota_protegida(role='admin')
+@rota_protegida('motorista', 'admin')
 def listar_motoristas_admin():
     try:
         logger.info(f'[request_id={g.request_id}] Listando motoristas...')
@@ -1316,7 +1379,7 @@ def listar_motoristas_admin():
 
 @app2.route('/admin/motoristas/<int:id_motorista>', methods=['GET'])
 @limiter.limit('100 per hour')
-@rota_protegida(role='admin')
+@rota_protegida('motorista', 'admin')
 def buscar_motorista_admin(id_motorista):
     try:
         logger.info(f'[request_id={g.request_id}] Buscando '\
@@ -1359,7 +1422,7 @@ def buscar_motorista_admin(id_motorista):
 
 @app2.route('/admin/motoristas', methods=['POST'])
 @limiter.limit('100 per hour')
-@rota_protegida(role='admin')
+@rota_protegida('motorista', 'admin')
 def adicionar_motorista_admin():
     try:
         logger.info(f'[request_id={g.request_id}] Adicionando motorista...')
@@ -1436,7 +1499,7 @@ def adicionar_motorista_admin():
 
 @app2.route('/admin/motoristas/<int:id_motorista>', methods=['PATCH'])
 @limiter.limit('100 per hour')
-@rota_protegida(role='admin')
+@rota_protegida('motorista', 'admin')
 def atualizar_motorista_admin(id_motorista):
     try:
         logger.info(
@@ -1523,7 +1586,7 @@ def atualizar_motorista_admin(id_motorista):
 
 @app2.route('/admin/motoristas/<int:id_motorista>/bloquear', methods=['PATCH'])
 @limiter.limit('100 per hour')
-@rota_protegida(role='admin')
+@rota_protegida('motorista', 'admin')
 def bloquear_motorista_admin(id_motorista):
     try:
         logger.info(
@@ -1565,7 +1628,7 @@ def bloquear_motorista_admin(id_motorista):
 
 @app2.route('/admin/motoristas/<int:id_motorista>/reativar', methods=['PATCH'])
 @limiter.limit('100 per hour')
-@rota_protegida(role='admin')
+@rota_protegida('motorista', 'admin')
 def reativar_motorista_admin(id_motorista):
     try:
         logger.info(
@@ -1615,20 +1678,24 @@ app3 = Flask('API3')
 
 @app3.route('/admin/viagens', methods=['GET'])
 @limiter.limit('100 per hour')
-@rota_protegida(role='admin')
+@rota_protegida('passageiro', 'motorista', 'admin')
 def listar_viagens_admin():
     try:
-        logger.info('Listando viagens...')
+        logger.info(f'[request_id={g.request_id}] Listando viagens...')
 
         try:
             page = int(request.args.get('page', 1))
             limit = int(request.args.get('limit', 20))
         except ValueError as erro:
-            logger.warning(f'Parâmetros de páginação inválidos: {str(erro)}')
+            logger.warning(
+                f'[request_id={g.request_id}] Parâmetros '\
+                f'de páginação inválidos: {str(erro)}')
             return jsonify({'erro': 'Parâmetros de páginação inválidos!'}), 400
 
         if page < 1 or limit < 1 or limit > 50:
-            logger.warning('Parâmetros de páginação inválidos.')
+            logger.warning(
+                f'[request_id={g.request_id}] Parâmetros '\
+                f'de páginação inválidos.')
             return jsonify({'erro': 'Parâmetros de páginação inválidos!'}), 400
         
         offset = (page - 1) * limit
@@ -1657,7 +1724,8 @@ def listar_viagens_admin():
 
             total_pages = math.ceil(total / limit) if limit else 0
 
-            logger.info(f'Listagem de viagens bem-sucedida.')
+            logger.info(
+                f'[request_id={g.request_id}] Listagem de viagens bem-sucedida.')
             return jsonify({
                 'data': dados,
                 'pagination': {
@@ -1670,31 +1738,35 @@ def listar_viagens_admin():
                 }
             }), 200
 
-    except Exception as erro:
-        logger.error(f'Erro inesperado ao listar viagens: {str(erro)}')
+    except Exception:
+        logger.error(f'[request_id={g.request_id}] Erro '\
+                     f'inesperado ao listar viagens:', exc_info=True)
         return jsonify({'erro': 'Erro inesperado ao listar viagens!'}), 500
 
 
-@app3.route('/admin/viagens/<int:id>', methods=['GET'])
+@app3.route('/admin/viagens/<int:id_viagem>', methods=['GET'])
 @limiter.limit('100 per hour')
-@rota_protegida(role='admin')
-def buscar_viagem_admin(id):
+@rota_protegida('passageiro', 'motorista', 'admin')
+def buscar_viagem_admin(id_viagem):
     try:
-        logger.info(f'Buscando viagem com id={id}...')
+        logger.info(
+            f'[request_id={g.request_id}] Buscando viagem id={id_viagem}...')
 
         with conexao() as cursor:
             cursor.execute('''
                 SELECT id, id_passageiro, id_motorista, km, valor_por_km,
                        total, status, criado_em, status_atualizado_em
-                    FROM viagens WHERE id = %s''', (id,))
+                    FROM viagens WHERE id = %s''', (id_viagem,))
 
             dado = cursor.fetchone()
 
             if not dado:
-                logger.warning(f'Viagem id={id} não encontrada.')
+                logger.warning(f'[request_id={g.request_id}] Viagem '\
+                               f'id={id_viagem} não encontrada.')
                 return jsonify({'erro': 'Viagem não encontrada!'}), 404
 
-            logger.info(f'Busca de viagem bem-sucedida.')
+            logger.info(
+                f'[request_id={g.request_id}] Busca de viagem bem-sucedida.')
             return jsonify({
                 'id': dado[0],
                 'id_passageiro': dado[1],
@@ -1707,17 +1779,20 @@ def buscar_viagem_admin(id):
                 'status_atualizado_em': dado[8]
             }), 200
 
-    except Exception as erro:
-        logger.error(f'Erro inesperado ao buscar viagem: {str(erro)}')
+    except Exception:
+        logger.error(
+            f'[request_id={g.request_id}] Erro '\
+            f'inesperado ao buscar viagem:', exc_info=True)
         return jsonify({'erro': 'Erro inesperado ao buscar viagem!'}), 500
 
 
 @app3.route('/admin/viagens/<int:id_viagem>/detalhes', methods=['GET'])
 @limiter.limit('100 per hour')
-@rota_protegida(role='admin')
+@rota_protegida('passageiro', 'motorista', 'admin')
 def detalhar_viagem_admin(id_viagem):
     try:
-        logger.info(f'Detalhando viagem id={id_viagem}...')
+        logger.info(
+            f'[request_id={g.request_id}] Detalhando viagem id={id_viagem}...')
 
         with conexao() as cursor:
             cursor.execute('''
@@ -1731,7 +1806,9 @@ def detalhar_viagem_admin(id_viagem):
             rows = cursor.fetchall()
 
             if not rows:
-                logger.warning(f'Viagem id={id_viagem} não encontrada.')
+                logger.warning(
+                    f'[request_id={g.request_id}] Viagem '\
+                    f'id={id_viagem} não encontrada.')
                 return jsonify({'erro': 'Viagem não encontrada!'}), 404
             
             viagem = {
@@ -1758,34 +1835,39 @@ def detalhar_viagem_admin(id_viagem):
                         'endereco_atualizado_em': r[15]
                     }
 
-            logger.info(f'Detalhes de viagem id={id_viagem} retornados com sucesso.')
+            logger.info(f'[request_id={g.request_id}] Detalhes '\
+                        f'de viagem id={id_viagem} retornados com sucesso.')
             return jsonify(viagem), 200
     
-    except Exception as erro:
-        logger.error(f'Erro inesperado ao detalhar viagem: {str(erro)}')
+    except Exception:
+        logger.error(
+            f'[request_id={g.request_id}] Erro '\
+            f'inesperado ao detalhar viagem:', exc_info=True)
         return jsonify({'erro': 'Erro inesperado ao detalhar viagem!'}), 500
     
 
 @app3.route('/admin/viagens', methods=['POST'])
 @limiter.limit('100 per hour')
-@rota_protegida(role='admin')
+@rota_protegida('passageiro', 'motorista', 'admin')
 def criar_viagem_admin():
     try:
-        logger.info('Criando viagem...')
+        logger.info(f'[request_id={g.request_id}] Criando viagem...')
 
         dados = validar_json()
 
         if 'enderecos' not in dados or not dados['enderecos']:
-            logger.warning('Endereços não enviado.')
+            logger.warning(f'[request_id={g.request_id}] Endereços não enviado.')
             return jsonify({'erro': 'Viagens deve ter enderecos!'}), 400
 
         if not isinstance(dados['enderecos'], list):
-            logger.warning('Endereços deve ser uma lista.')
+            logger.warning(f'[request_id={g.request_id}] Endereços deve ser uma lista.')
             return jsonify({'erro': 'Endereços deve ser uma lista!'}), 400
         
         tipo = [str(e.get('tipo')).strip().lower() for e in dados['enderecos']]
         if tipo.count('origem') != 1 or tipo.count('destino') != 1:
-            logger.warning('Viagem deve ter exatamente uma origem e um destino.')
+            logger.warning(
+                f'[request_id={g.request_id}] Viagem '\
+                 'deve ter exatamente uma origem e um destino.')
             return jsonify({'erro':
                 'Viagem deve ter exatamente uma origem e um destino!'}), 400
 
@@ -1824,7 +1906,9 @@ def criar_viagem_admin():
         faltando = [c for c in REGRAS_VIAGENS if c not in dados or dados[c] is None]
 
         if faltando:
-            logger.warning(f"Campos obrigatórios: {', '.join(faltando)}")
+            logger.warning(
+                f"[request_id={g.request_id}] "\
+                f"Campos obrigatórios: {', '.join(faltando)}")
             return jsonify({'erro': f"Campos obrigatórios: {', '.join(faltando)}"}), 400
 
         for campo, regra in REGRAS_VIAGENS.items():
@@ -1839,7 +1923,8 @@ def criar_viagem_admin():
 
             except Exception:
                 logger.warning(
-                    f'Valor inválido para {campo}: {dados.get(campo)}')
+                    f'[request_id={g.request_id}] Valor '\
+                    f'inválido para {campo}: {dados.get(campo)}')
                 return jsonify({'erro': f'Valor inválido para {campo}!'}), 400
 
         with conexao() as cursor:
@@ -1851,11 +1936,14 @@ def criar_viagem_admin():
 
             if not passageiro:
                 logger.warning(
-                    f"Passageiro {dados['id_passageiro']} não encontrado.")
+                    f"[request_id={g.request_id}] Passageiro "\
+                    f"{dados['id_passageiro']} não encontrado.")
                 return jsonify({'erro': 'Passageiro não encontrado!'}), 404
             
             if passageiro[0] == 'bloqueado':
-                logger.warning(f"Passageiro id={dados['id_passageiro']} bloqueado.")
+                logger.warning(
+                    f"[request_id={g.request_id}] Passageiro "\
+                    f"id={dados['id_passageiro']} bloqueado.")
                 return jsonify({'erro': 'Passageiro inativo para viagem!'}), 409
             
             cursor.execute('''
@@ -1866,8 +1954,8 @@ def criar_viagem_admin():
             
             if cursor.fetchone():
                 logger.warning(
-                    f'''Viagem de passageiro id={dados['id_passageiro']}
-                        já existe.''')
+                    f"[request_id={g.request_id}] Viagem de passageiro "\
+                    f"id={dados['id_passageiro']} já existe.")
                 return jsonify(
                     {'erro': 'Viagem de passageiro já existe!'}
                     ), 409
@@ -1881,11 +1969,14 @@ def criar_viagem_admin():
 
             if not motorista:
                 logger.warning(
-                    f"Motorista {dados['id_motorista']} não encontrado.")
+                    f"[request_id={g.request_id}] Motorista "\
+                    f"{dados['id_motorista']} não encontrado.")
                 return jsonify({'erro': 'Motorista não encontrado!'}), 404
             
             if motorista[0] == 'bloqueado':
-                logger.warning(f"Motorista id={dados['id_motorista']} bloqueado.")
+                logger.warning(
+                    f"[request_id={g.request_id}] Motorista "\
+                    f"id={dados['id_motorista']} bloqueado.")
                 return jsonify({'erro': 'Motorista inativo para viagem!'}), 409
             
             cursor.execute('''
@@ -1896,7 +1987,8 @@ def criar_viagem_admin():
             
             if cursor.fetchone():
                 logger.warning(
-                    f"Motorista id={dados['id_motorista']} não está disponível.")
+                    f"[request_id={g.request_id}] Motorista "\
+                    f"id={dados['id_motorista']} não está disponível.")
                 return jsonify({'erro': 'Motorista não está disponível no momento!'}), 409
 
             try:
@@ -1904,7 +1996,9 @@ def criar_viagem_admin():
                 valor_por_km = Decimal(str(dados['valor_por_km'])).quantize(
                     Decimal('0.01'))
             except InvalidOperation as erro:
-                logger.warning(f'Erro ao válidar dados: {str(erro)}')
+                logger.warning(
+                    f'[request_id={g.request_id}] Erro '\
+                    f'ao válidar dados: {str(erro)}')
                 return jsonify({'erro': 'Erro ao válidar dados enviados!'}), 400
 
             total = (valor_por_km * km).quantize(Decimal('0.01'))
@@ -1925,9 +2019,11 @@ def criar_viagem_admin():
                 
                 if faltando:
                     logger.warning(
-                        f"Campos obrigatórios no endereço: {', '.join(faltando)}")
-                    return jsonify({'erro': f'''Campos obrigatórios no endereço:
-                                    {', '.join(faltando)}'''}), 400
+                        f"[request_id={g.request_id}] Campos "\
+                        f"obrigatórios no endereço: {', '.join(faltando)}")
+                    return jsonify(
+                        {'erro': f'''Campos obrigatórios no endereço:
+                                     {', '.join(faltando)}'''}), 400
                 
                 for campo, regra in REGRAS_ENDERECOS.items():
                     try:
@@ -1939,9 +2035,10 @@ def criar_viagem_admin():
                         
                         endereco[campo] = valor
                     
-                    except Exception as erro:
+                    except Exception:
                         logger.warning(
-                            f'Valor inválido para {campo}: {endereco.get(campo)}')
+                            f'[request_id={g.request_id}] Valor '\
+                            f'inválido para {campo}: {endereco.get(campo)}')
                         return jsonify({'erro': f'Valor inválido para {campo}!'}), 400
 
                 cursor.execute('''
@@ -1956,25 +2053,30 @@ def criar_viagem_admin():
                         endereco['cidade'],
                         endereco['estado']))
 
-            logger.info(f'Viagem id={id_viagem} criada com sucesso.')
+            logger.info(
+                f'[request_id={g.request_id}] Viagem '
+                f'id={id_viagem} criada com sucesso.')
             return jsonify({
                 'mensagem': 'Viagem criada com sucesso!',
                 'id': id_viagem,
                 'total': total
             }), 201
 
-    except Exception as erro:
-        logger.error(f'Erro inesperado ao criar viagem: {str(erro)}')
+    except Exception:
+        logger.error(
+            f'[request_id={g.request_id}] Erro '\
+            f'inesperado ao criar viagem:', exc_info=True)
         return jsonify({'erro': 'Erro inesperado ao criar viagem!'}), 500
     
 
 @app3.route('/admin/viagens/<int:id_viagem>/enderecos/origem', methods=['PATCH'])
 @limiter.limit('100 per hour')
-@rota_protegida(role='admin')
+@rota_protegida('passageiro', 'motorista', 'admin')
 def atualizar_endereco_origem_admin(id_viagem):
     try:
         logger.info(
-            f'Atualizando endereço de viagem id={id_viagem} do tipo origem...')
+            f'[request_id={g.request_id}] Atualizando '\
+            f'endereço de viagem id={id_viagem} do tipo origem...')
         
         dados = validar_json()
 
@@ -1997,7 +2099,9 @@ def atualizar_endereco_origem_admin(id_viagem):
         enviados = {k: v for k, v in dados.items() if k in REGRAS and v is not None}
 
         if not enviados:
-            logger.warning(f"Nenhum campo enviado para a atualização.")
+            logger.warning(
+                f"[request_id={g.request_id}] Nenhum "\
+                f"campo enviado para a atualização.")
             return jsonify({'erro': 'Envie ao menos um campo para atualizar!'}), 400
         
         for campo, valor in enviados.items():
@@ -2010,7 +2114,9 @@ def atualizar_endereco_origem_admin(id_viagem):
                 enviados[campo] = valor
 
             except Exception:
-                logger.warning(f'Valor inválido para {campo}: {dados.get(campo)}')
+                logger.warning(
+                    f'[request_id={g.request_id}] Valor '\
+                    f'inválido para {campo}: {dados.get(campo)}')
                 return jsonify({'erro': f'Valor inválido para {campo}!'}), 400
             
         set_sql = f', '.join(f"{campo} = %s" for campo in enviados.keys())
@@ -2026,12 +2132,15 @@ def atualizar_endereco_origem_admin(id_viagem):
             status = cursor.fetchone()
 
             if not status:
-                logger.warning(f'Viagem id={id_viagem} não encontrada.')
+                logger.warning(
+                    f'[request_id={g.request_id}] Viagem '\
+                    f'id={id_viagem} não encontrada.')
                 return jsonify({'erro': 'Viagem não encontrada!'}), 404
             
             if status[0] != 'criada':
                 logger.warning(
-                    f'Endereço de viagem id={id_viagem} não pode ser alterada.')
+                    f'[request_id={g.request_id}] Endereço '\
+                    f'de viagem id={id_viagem} não pode ser alterado.')
                 return jsonify(
                     {'erro': 'Endereço só pode ser alterado com a viagem criada!'}), 409
             
@@ -2041,34 +2150,36 @@ def atualizar_endereco_origem_admin(id_viagem):
                 (id_viagem,))
 
             if not cursor.fetchone():
-                logger.warning(f'Endereço de viagem id={id_viagem} '\
-                               'do tipo origem não encontrado.')
+                logger.warning(
+                    f'[request_id={g.request_id}] Endereço de viagem '\
+                    f'id={id_viagem} do tipo origem não encontrado.')
                 return jsonify({
                     'erro': 'Endereço de viagem do tipo origem não encontrado!'}), 404
             
             cursor.execute(query, valores)
 
             logger.info(
-                f'Endereço de viagem id={id_viagem} do tipo origem '\
-                 'atualizado com sucesso.')
+                f'[request_id={g.request_id}] Endereço de viagem '\
+                f'id={id_viagem} do tipo origem atualizado com sucesso.')
             return '', 204
         
-    except Exception as erro:
+    except Exception:
         logger.error(
-            'Erro inesperado ao atualizar endereço '\
-            f'de viagem do tipo origem: {str(erro)}')
+            f'[request_id={g.request_id}] Erro inesperado ao atualizar '\
+            f'endereço de viagem do tipo origem:', exc_info=True)
         return jsonify({
-            'erro': '''Erro inesperado ao atualizar
-              endereço de viagem do tipo origem!'''}), 500
+            'erro': '''Erro inesperado ao atualizar endereço
+                       de viagem do tipo origem!'''}), 500
     
 
 @app3.route('/admin/viagens/<int:id_viagem>/enderecos/destino', methods=['PATCH'])
 @limiter.limit('100 per hour')
-@rota_protegida(role='admin')
+@rota_protegida('passageiro', 'motorista', 'admin')
 def atualizar_endereco_destino_admin(id_viagem):
     try:
         logger.info(
-            f'Atualizando endereço de viagem id={id_viagem} do tipo destino...')
+            f'[request_id={g.request_id}] Atualizando endereço '\
+            f'de viagem id={id_viagem} do tipo destino...')
 
         dados = validar_json()
 
@@ -2091,7 +2202,8 @@ def atualizar_endereco_destino_admin(id_viagem):
         enviados = {k: v for k, v in dados.items() if k in REGRAS and v is not None}
 
         if not enviados:
-            logger.warning('Nenhum campo enviado para a atualização.')
+            logger.warning(f'[request_id={g.request_id}] Nenhum '\
+                           f'campo enviado para a atualização.')
             return jsonify({'erro': 'Envie ao menos um campo para atualizar!'}), 400
         
         for campo, valor in enviados.items():
@@ -2104,7 +2216,9 @@ def atualizar_endereco_destino_admin(id_viagem):
                 enviados[campo] = valor
 
             except Exception:
-                logger.warning(f'Valor inválido para {campo}: {dados.get(campo)}.')
+                logger.warning(
+                    f'[request_id={g.request_id}] Valor '\
+                    f'inválido para {campo}: {dados.get(campo)}.')
                 return jsonify({'erro': f'Valor inválido para {campo}!'}), 400
             
         set_sql = f', '.join(f"{campo} = %s" for campo in enviados.keys())
@@ -2120,12 +2234,15 @@ def atualizar_endereco_destino_admin(id_viagem):
             status = cursor.fetchone()
 
             if not status:
-                logger.warning(f'Viagem id={id_viagem} não encontrada.')
+                logger.warning(
+                    f'[request_id={g.request_id}] Viagem '\
+                    f'id={id_viagem} não encontrada.')
                 return jsonify({'erro': 'Viagem não encontrada!'}), 404
             
             if status[0] != 'criada':
                 logger.warning(
-                    f'Endereço de viagem id={id_viagem} não pode ser alterada.')
+                    f'[request_id={g.request_id}] Endereço de viagem '\
+                    f'id={id_viagem} não pode ser alterado.')
                 return jsonify(
                     {'erro': 'Endereço só pode ser alterado com a viagem criada!'}), 409
             
@@ -2136,20 +2253,22 @@ def atualizar_endereco_destino_admin(id_viagem):
             
             if not cursor.fetchone():
                 logger.warning(
-                    f'Endereço de viagem id={id_viagem} '\
-                    'do tipo destino não encontrado.')
+                    f'[request_id={g.request_id}] Endereço de viagem '\
+                    f'id={id_viagem} do tipo destino não encontrado.')
                 return jsonify(
                     {'erro': 'Endereço de viagem do tipo destino não encontrado.'}), 404
             
             cursor.execute(query, valores)
 
-            logger.info(f'Endereço de viagem id={id_viagem} '\
-                        'do tipo destino atualizado com sucesso.')
+            logger.info(
+                f'[request_id={g.request_id}] Endereço de viagem '\
+                f'id={id_viagem} do tipo destino atualizado com sucesso.')
             return '', 204
     
-    except Exception as erro:
-        logger.error('Erro inesperado ao atualizar endereço '\
-                     f'de viagem do tipo destino: {str(erro)}')
+    except Exception:
+        logger.error(
+            f'[request_id={g.request_id}] Erro inesperado ao atualizar '\
+            f'endereço de viagem do tipo destino:', exc_info=True)
         return jsonify(
             {'erro': '''Erro inesperado ao atualizar endereço
                         de viagem do tipo destino!'''}), 500
@@ -2157,10 +2276,11 @@ def atualizar_endereco_destino_admin(id_viagem):
 
 @app3.route('/admin/viagens/<int:id_viagem>/cancelar', methods=['PATCH'])
 @limiter.limit('100 per hour')
-@rota_protegida(role='admin')
+@rota_protegida('passageiro', 'motorista', 'admin')
 def cancelar_viagem_admin(id_viagem):
     try:
-        logger.info(f'Cancelar viagem com id={id_viagem}...')
+        logger.info(
+            f'[request_id={g.request_id}] Cancelar viagem com id={id_viagem}...')
 
         with conexao() as cursor:
             cursor.execute(
@@ -2170,81 +2290,102 @@ def cancelar_viagem_admin(id_viagem):
             if cursor.rowcount == 0:
                 cursor.execute('SELECT id FROM viagens WHERE id = %s', (id_viagem,))
                 if not cursor.fetchone():
-                    logger.warning(f'Viagem id={id_viagem} não encontrada.')
+                    logger.warning(f'[request_id={g.request_id}] Viagem '\
+                                   f'id={id_viagem} não encontrada.')
                     return jsonify({'erro': 'Viagem não encontrada!'}), 404
                 logger.warning(
-                    f'''Viagem id={id_viagem} já cancelada, finalizada,
-                        iniciada ou aguardando pagamento não pode ser cancelada.''')
+                    f'[request_id={g.request_id}] Viagem id={id_viagem} já cancelada, '\
+                    'finalizada, iniciada ou aguardando pagamento não pode ser cancelada.')
                 return jsonify(
                     {'erro': '''Viagem já cancelada, finalizada,
                       iniciada ou aguardando pagamento não pode ser cancelada!'''}), 409
             
-            logger.info(f'Viagem cancelada com sucesso.')
+            logger.info(f'[request_id={g.request_id}] Viagem cancelada com sucesso.')
             return '', 204
     
-    except Exception as erro:
-        logger.error(f'Erro inesperado ao cancelar viagem: {str(erro)}')
+    except Exception:
+        logger.error(f'[request_id={g.request_id}] Erro '\
+                     f'inesperado ao cancelar viagem:', exc_info=True)
         return jsonify({'erro': 'Erro inesperado ao cancelar viagem!'}), 500
 
 
-@app3.route('/admin/viagens/<int:id>/iniciar', methods=['PATCH'])
+@app3.route('/admin/viagens/<int:id_viagem>/iniciar', methods=['PATCH'])
 @limiter.limit('100 per hour')
-@rota_protegida(role='admin')
-def iniciar_viagem_admin(id):
+@rota_protegida('passageiro', 'motorista', 'admin')
+def iniciar_viagem_admin(id_viagem):
     try:
-        logger.info(f'Iniciando viagem com id={id}...')
+        logger.info(
+            f'[request_id={g.request_id}] Iniciando viagem com id={id_viagem}...')
 
         with conexao() as cursor:
             cursor.execute(
                 "UPDATE viagens SET status = 'em_andamento' WHERE id = %s"\
                 "   AND status = 'criada'",
-                (id,))
+                (id_viagem,))
             
             if cursor.rowcount == 0:
-                cursor.execute('SELECT id FROM viagens WHERE id = %s', (id,))
+                cursor.execute(
+                    'SELECT id FROM viagens WHERE id = %s',
+                    (id_viagem,))
                 if not cursor.fetchone():
-                    logger.warning(f'Viagem id={id} não encontrada.')
+                    logger.warning(
+                        f'[request_id={g.request_id}] '\
+                        f'Viagem id={id_viagem} não encontrada.')
                     return jsonify({'erro': 'Viagem não encontrada!'}), 404
-                logger.warning(f'Viagem id={id} precisar estar criada.')
+                logger.warning(f'[request_id={g.request_id}] Viagem '\
+                              f'id={id_viagem} precisar estar criada.')
                 return jsonify(
                     {'erro': 'Viagem precisar estar criada para ser iniciada!'}), 409
             
-            logger.info('Viagem iniciada com sucesso.')
+            logger.info(f'[request_id={g.request_id}] Viagem iniciada com sucesso.')
             return '', 204
             
-    except Exception as erro:
-        logger.error(f'Erro inesperado ao iniciar viagem: {str(erro)}')
+    except Exception:
+        logger.error(f'[request_id={g.request_id}] Erro '\
+                     f'inesperado ao iniciar viagem:', exc_info=True)
         return jsonify({'erro': 'Erro inesperado ao iniciar viagem!'}), 500
     
 
-@app3.route('/admin/viagens/<int:id>/aguardando-pagamento', methods=['PATCH'])
+@app3.route('/admin/viagens/<int:id_viagem>/aguardando-pagamento', methods=['PATCH'])
 @limiter.limit('100 per hour')
-@rota_protegida(role='admin')
-def aguardando_pagamento_viagem_admin(id):
+@rota_protegida('passageiro', 'motorista', 'admin')
+def aguardando_pagamento_viagem_admin(id_viagem):
     try:
-        logger.info(f'Aguardando pagamento de viagem com id={id}...')
+        logger.info(
+            f'[request_id={g.request_id}] Aguardando '\
+            f'pagamento de viagem id={id_viagem}...')
 
         with conexao() as cursor:
             cursor.execute(
                 "UPDATE viagens SET status = 'aguardando_pagamento' WHERE id = %s"\
                 "   AND status = 'em_andamento'",
-                (id,))
+                (id_viagem,))
             
             if cursor.rowcount == 0:
-                cursor.execute('SELECT id FROM viagens WHERE id = %s', (id,))
+                cursor.execute(
+                    'SELECT id FROM viagens WHERE id = %s',
+                    (id_viagem,))
                 if not cursor.fetchone():
-                    logger.warning(f'Viagem id={id} não encontrada.')
+                    logger.warning(
+                        f'[request_id={g.request_id}] Viagem '\
+                        f'id={id_viagem} não encontrada.')
                     return jsonify({'erro': 'Viagem não encontrada!'}), 404
-                logger.warning(f'Viagem id={id} não está em_andamento.')
+                logger.warning(
+                    f'[request_id={g.request_id}] Viagem '\
+                    f'id={id_viagem} não está em_andamento.')
                 return jsonify(
                     {'erro': 'Viagem deve estar em_andamento para aguardar pagamento!'}
                     ), 409
                 
-            logger.info(f'Viagem id={id} aguardando pagamento.')
+            logger.info(
+                f'[request_id={g.request_id}] Viagem '\
+                f'id={id_viagem} aguardando pagamento.')
             return '', 204
             
-    except Exception as erro:
-        logger.error(f'Erro inesperado ao aguardar pagamento de viagem: {str(erro)}')
+    except Exception:
+        logger.error(
+            f'[request_id={g.request_id}] Erro inesperado '\
+            f'ao aguardar pagamento de viagem:', exc_info=True)
         return jsonify({'erro': 'Erro inesperado ao aguardar pagamento de viagem!'}), 500
     
 
@@ -2256,7 +2397,7 @@ app4 = Flask('API4')
 
 @app4.route('/pagamentos/pix/passageiros/<int:id_passageiro>', methods=['GET'])
 @limiter.limit('100 per hour')
-@rota_protegida
+@rota_protegida('passageiro')
 def listar_pagamentos_pix_passageiro(id_passageiro):
     try:
         logger.info(
@@ -2326,7 +2467,7 @@ def listar_pagamentos_pix_passageiro(id_passageiro):
 @app4.route('/passageiros/<int:id_passageiro>/pagamentos/pix/<int:id_pagamento_pix>',
              methods=['GET'])
 @limiter.limit('100 per hour')
-@rota_protegida
+@rota_protegida('passageiro')
 def buscar_pagamento_pix_passageiro(id_passageiro, id_pagamento_pix):
     try:
         logger.info(f'request_id={g.request_id} | '\
@@ -2378,7 +2519,7 @@ def buscar_pagamento_pix_passageiro(id_passageiro, id_pagamento_pix):
 
 @app4.route('/admin/pagamentos/pix', methods=['GET'])
 @limiter.limit('100 per hour')
-@rota_protegida(role='admin')
+@rota_protegida('passageiro', 'admin')
 def listar_pagamentos_pix_admin():
     try:
         logger.info(f'request_id={g.request_id} | listando pagamentos PIX...')
@@ -2437,7 +2578,7 @@ def listar_pagamentos_pix_admin():
 
 @app4.route('/admin/pagamentos/pix/<int:id_pagamento_pix>', methods=['GET'])
 @limiter.limit('100 per hour')
-@rota_protegida(role='admin')
+@rota_protegida('passageiro', 'admin')
 def buscar_pagamento_pix_admin(id_pagamento_pix):
     try:
         logger.info(
@@ -2488,8 +2629,8 @@ def buscar_pagamento_pix_admin(id_pagamento_pix):
 
 @app4.route('/admin/pagamentos/pix/<int:id_pagamento_pix>/ajuste', methods=['POST'])
 @limiter.limit('100 per hour')
-@rota_protegida(role='admin')
-def ajustar_pagamento_pix(id_pagamento_pix):
+@rota_protegida('admin')
+def ajustar_pagamento_pix_admin(id_pagamento_pix):
     try:
         logger.info(
             f'request_id={g.request_id} | ajuste financeiro pix id={id_pagamento_pix}')
@@ -2610,7 +2751,7 @@ def ajustar_pagamento_pix(id_pagamento_pix):
 
 @app4.route('/admin/pagamentos/pix', methods=['POST'])
 @limiter.limit('100 per hour')
-@rota_protegida(role='admin')
+@rota_protegida('passageiro', 'admin')
 def criar_pagamento_pix_admin():
     try:
         logger.info(f'request_id={g.request_id} | criando pagamento PIX...')
@@ -2803,7 +2944,7 @@ def criar_pagamento_pix_admin():
 
 @app4.route('/admin/pagamentos/pix/<int:id_pagamento_pix>/confirmar', methods=['PATCH'])
 @limiter.limit('100 per hour')
-@rota_protegida(role='admin')
+@rota_protegida('passageiro', 'admin')
 def confirmar_pagamento_pix_admin(id_pagamento_pix):
     try:
         logger.info(
@@ -2892,7 +3033,7 @@ def confirmar_pagamento_pix_admin(id_pagamento_pix):
 
 @app4.route('/admin/pagamentos/pix/<int:id_pagamento_pix>/expirar', methods=['PATCH'])
 @limiter.limit('100 per hour')
-@rota_protegida(role='admin')
+@rota_protegida('passageiro', 'admin')
 def expirar_pagamento_pix_admin(id_pagamento_pix):
     try:
         logger.info(f'request_id={g.request_id} | admin solicitando '\

@@ -52,7 +52,16 @@ def criar_usuario(cursor, usuario, senha):
     ).decode()
 
     cursor.execute('''
-        INSERT INTO usuarios (usuario, senha_hash)
-            VALUES (%s, %s)''',
+        INSERT INTO usuarios (usuario, senha_hash, role)
+            VALUES (%s, %s, %s)''',
             (usuario, senha_hash)
     )
+
+
+def buscar_role_usuario(cursor, id_usuario: str):
+    cursor.execute('''
+        SELECT role FROM usuarios WHERE id = %s
+            AND ativo = TRUE''', (id_usuario,))
+    
+    usuario = cursor.fetchone()
+    return usuario['role'] if usuario else None
