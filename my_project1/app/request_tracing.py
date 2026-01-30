@@ -1,5 +1,5 @@
 from flask import g, request
-from main import app1, app2, app3, app4
+import logging
 import uuid
 import re
 
@@ -32,6 +32,14 @@ def get_request_id():
     return getattr(g, 'request_id', 'no-request')
 
 
-for app in (app1, app2, app3, app4):
-    app.before_request(attach_request_id)
-    app.after_request(add_request_id_header)
+class RequestIdAdapter(logging.LoggerAdapter):
+    def process(self, msg, kwargs):
+        extra = kwargs.setdefault('extra', {})
+        extra['request_id'] = get_request_id()
+        return msg, kwargs
+
+
+def init_request_tracing(*apps):
+    for app in apps:
+        app.before_request(attach_request_id)
+        app.after_request(add_request_id_header)

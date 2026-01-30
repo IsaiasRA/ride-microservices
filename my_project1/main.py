@@ -20,7 +20,8 @@ from app.brute_force import (ip_bloqueado,
                                  limpar_falhas,
                                   limiter)
 from app.gerador_qr_code import gerar_qr_pix
-from app.request_tracing import get_request_id
+from app.request_tracing import (RequestIdAdapter,
+                                  init_request_tracing)
 from decimal import Decimal, InvalidOperation
 from datetime import datetime, timezone, timedelta
 import threading
@@ -35,13 +36,11 @@ import uuid
 
 
 configurar_logging()
-logger = logging.getLogger(__name__)
+base_logger = logging.getLogger(__name__)
+logger = RequestIdAdapter(base_logger, {})
 
 
 app1 = Flask('API1')
-
-
-request_id = get_request_id()
 
 
 limiter.init_app(app1)
@@ -639,26 +638,22 @@ with conexao() as cursor:
 @limiter.limit('100 per hour')
 @rota_protegida('passageiro', 'admin')
 def listar_passageiros_admin():
-    request_id = get_request_id()
     try:
-        logger.info(
-            '[request_id=%s] Listando passageiros...', 
-            request_id)
+        logger.info('Listando passageiros...')
 
         try:
             page = int(request.args.get('page', 1))
             limit = int(request.args.get('limit', 20))
         except ValueError as erro:
             logger.warning(
-                '[request_id=%s] Parâmetros de páginação inválidos: %s', 
-                request_id, erro)
+                'Parâmetros de páginação inválidos: %s', 
+                erro)
             return jsonify({'erro': 'Parâmetros de páginação inválidos!'}), 400
         
         if page < 1 or limit < 1 or limit > 50:
             logger.warning(
-                '[request_id=%s] Parâmetros '\
-                'inválidos: page=%s, limit=%s.', 
-                request_id, page, limit)
+                'Parâmetros inválidos: page=%s, limit=%s.', 
+                page, limit)
             return jsonify({'erro': 'Parâmetros de páginação inválidos!'}), 400
 
         offset = (page - 1) * limit
@@ -684,9 +679,7 @@ def listar_passageiros_admin():
             
             total_pages = math.ceil(total / limit) if limit else 0
 
-            logger.info(
-                '[request_id=%s] Listagem de passageiros bem-sucedida.', 
-                request_id)
+            logger.info('Listagem de passageiros bem-sucedida.')
             return jsonify({
                 'data': dados,
                 'pagination': {
@@ -701,8 +694,7 @@ def listar_passageiros_admin():
         
     except Exception:
         logger.error(
-            '[request_id=%s] Erro inesperado '\
-            'ao listar passageiros.', request_id, exc_info=True)
+            'Erro inesperado ao listar passageiros.', exc_info=True)
         return jsonify({'erro': 'Erro inesperado ao listar passageiros!'}), 500
 
 
@@ -710,11 +702,9 @@ def listar_passageiros_admin():
 @limiter.limit('100 per hour')
 @rota_protegida('passageiro', 'admin')
 def buscar_passageiro_admin(id_passageiro):
-    request_id = get_request_id()
     try:
         logger.info(
-            '[request_id=%s] Buscando passageiro id=%s...', 
-            request_id, id_passageiro)
+            'Buscando passageiro id=%s...', id_passageiro)
 
         with conexao() as cursor:
             cursor.execute('''
@@ -725,13 +715,11 @@ def buscar_passageiro_admin(id_passageiro):
 
             if not dado:
                 logger.warning(
-                    '[request_id=%s] Passageiro id=%s não encontrado.', 
-                    request_id, id_passageiro)
+                    'Passageiro id=%s não encontrado.', id_passageiro)
                 return jsonify({'erro': 'Passageiro não encontrado!'}), 404
 
             logger.info(
-                '[request_id=%s] Busca de passageiro id=%s bem-sucedida.', 
-                request_id, id_passageiro)
+                'Busca de passageiro id=%s bem-sucedida.', id_passageiro)
             return jsonify({
                 'id': dado[0],
                 'nome': dado[1],
@@ -743,19 +731,15 @@ def buscar_passageiro_admin(id_passageiro):
         
     except Exception:
         logger.error(
-            '[request_id=%s] Erro inesperado '\
-            'ao buscar passageiros.', request_id, exc_info=True)
+            'Erro inesperado ao buscar passageiros.', exc_info=True)
         return jsonify({'erro': 'Erro inesperado ao buscar passageiros!'}), 500
 
 
 @app1.route('/register', methods=['POST'])
 @limiter.limit('3 per minute')
 def register():
-    request_id = get_request_id()
     try:
-        logger.info(
-            '[request_id=%s] Registrando usuário...', 
-            request_id)
+        logger.info('Registrando usuário...')
 
         dados = validar_json()
 
@@ -774,9 +758,7 @@ def register():
         faltando = [c for c in REGRAS if c not in dados]
 
         if faltando:
-            logger.warning(
-                "[request_id=%s] Campos obrigatórios: %s", 
-                request_id, ', '.join(faltando))
+            logger.warning("Campos obrigatórios: %s", ', '.join(faltando))
             return jsonify({'erro': f"Campos obrigatórios: {', '.join(faltando)}"}), 400
         
         for campo, regra in REGRAS.items():
@@ -791,8 +773,8 @@ def register():
 
             except Exception:
                 logger.warning(
-                    '[request_id=%s] Valor inválido para %s: %s', 
-                    request_id, campo, dados.get(campo))
+                    'Valor inválido para %s: %s', 
+                    campo, dados.get(campo))
                 return jsonify({'erro': f'Valor inválido para {campo}!'}), 400
             
         with conexao() as cursor:
@@ -800,9 +782,7 @@ def register():
                            (dados['usuario'],))
             
             if cursor.fetchone():
-                logger.warning(
-                    '[request_id=%s] Usuário existente.', 
-                    request_id)
+                logger.warning('Usuário existente.')
                 return jsonify({'erro': 'Usuário já existe!'}), 409
             
             criar_usuario(
@@ -812,33 +792,25 @@ def register():
                 dados['role']
             )
             
-            logger.info(
-                '[request_id=%s] Usuário criado.', 
-                request_id)
+            logger.info('Usuário criado.')
             return jsonify({'mensagem': 'Usuário criado com sucesso.'}), 201
         
     except Exception:
         logger.error(
-            '[request_id=%s] Erro inesperado '\
-            'ao registrar usuário.', request_id, exc_info=True)
+            'Erro inesperado ao registrar usuário.', exc_info=True)
         return jsonify({'erro': 'Erro inesperado ao registrar usuário!'}), 500
 
 
 @app1.route('/login', methods=['POST'])
 @limiter.limit('5 per minute')
 def login():
-    request_id = get_request_id()
     try:
-        logger.info(
-            '[request_id=%s] Gerando tokens...', 
-            request_id)
+        logger.info('Gerando tokens...')
 
         ip = request.headers.get('X-Forwarded-For', request.remote_addr)
 
         if ip_bloqueado(ip):
-            logger.warning(
-                '[request_id=%s] IP bloqueado por brute force.', 
-                request_id)
+            logger.warning('IP bloqueado por brute force.')
             return jsonify(
                 {'erro': 'Muitas tentativas de login. Tente novamente mais tarde'
             }), 429
@@ -853,9 +825,7 @@ def login():
         faltando = [c for c in REGRAS if c not in dados]
 
         if faltando:
-            logger.warning(
-                "[request_id=%s] Campos obrigatórios: %s", 
-                request_id, ', '.join(faltando))
+            logger.warning("Campos obrigatórios: %s", ', '.join(faltando))
             return jsonify({'erro': f"Campos obrigatórios: {', '.join(faltando)}"}), 400
 
         for campo, regra in REGRAS.items():
@@ -869,8 +839,8 @@ def login():
 
             except Exception:
                 logger.warning(
-                    '[request_id=%s] Valor inválido para %s: %s', 
-                    request_id, campo, dados.get(campo))
+                    'Valor inválido para %s: %s', 
+                    campo, dados.get(campo))
                 return jsonify({'erro': f'Valor inválido para {campo}!'}), 400
 
         with conexao() as cursor:
@@ -882,9 +852,7 @@ def login():
             usuario = cursor.fetchone()
 
             if not usuario:
-                logger.warning(
-                    '[request_id=%s] Falha de autenticação no login.', 
-                    request_id)
+                logger.warning('Falha de autenticação no login.')
                 registrar_falha(ip)
                 return jsonify({'erro': 'Falha de autenticação no login!'}), 401
             
@@ -894,9 +862,7 @@ def login():
                 dados['senha'].encode(),
                 senha_hash.encode()
             ):
-                logger.warning(
-                    '[request_id=%s] Falha de autenticação no login.', 
-                    request_id)
+                logger.warning('Falha de autenticação no login.')
                 registrar_falha(ip)
                 return jsonify({'erro':'Falha de autenticação no login!'}), 401
             
@@ -930,26 +896,20 @@ def login():
 
     except Exception:
         logger.error(
-            '[request_id=%s] Erro inesperado '\
-            'ao gerar token.', request_id, exc_info=True)
+            'Erro inesperado ao gerar token.', exc_info=True)
         return jsonify({'erro': 'Erro inesperado ao gerar token!'}), 500
 
 
 @app1.route('/refresh', methods=['POST'])
 @limiter.limit('10 per minute')
 def refresh():
-    request_id = get_request_id()
     try:
-        logger.info(
-            '[request_id=%s] Gerando refresh token...', 
-            request_id)
+        logger.info('Gerando refresh token...')
 
         refresh_token = request.cookies.get('refresh_token')
 
         if not refresh_token:
-            logger.warning(
-                '[request_id=%s] Refresh token não enviado.', 
-                request_id)
+            logger.warning('Refresh token não enviado.')
             return jsonify({'erro': 'Refresh token não enviado!'}), 401
 
         payload, status = validar_token(refresh_token, token_type='refresh')
@@ -970,9 +930,7 @@ def refresh():
             registro = refresh_valido(cursor, refresh_token)
 
             if not registro:
-                logger.warning(
-                    '[request_id=%s] Refresh token revogado ou inexistente.', 
-                    request_id)
+                logger.warning('Refresh token revogado ou inexistente.')
                 response = jsonify({'erro': 'Refresh token inválido ao revogar!'})
 
                 response.set_cookie(
@@ -1014,26 +972,20 @@ def refresh():
 
     except Exception:
         logger.error(
-            '[request_id=%s] Erro inesperado '\
-            'ao renovar token.', request_id, exc_info=True)
+            'Erro inesperado ao renovar token.', exc_info=True)
         return jsonify({'erro': 'Erro inesperado ao renovar token!'}), 500
 
 
 @app1.route('/logout', methods=['POST'])
 @limiter.limit('10 per minute')
 def logout():
-    request_id = get_request_id()
     try:
-        logger.info(
-            '[request_id=%s] Revogando refresh tokens...', 
-            request_id)
+        logger.info('Revogando refresh tokens...')
 
         refresh_token = request.cookies.get('refresh_token')
         
         if not refresh_token:
-            logger.warning(
-                '[request_id=%s] Refresh token não enviado.', 
-                request_id)
+            logger.warning('Refresh token não enviado.')
             return jsonify({'erro':'Refresh token não enviado!'}), 401
 
         payload, status =  validar_token(refresh_token, token_type='refresh')
@@ -1057,8 +1009,7 @@ def logout():
     
     except Exception:
         logger.error(
-            '[request_id=%s] Erro inesperado no logout.', 
-            request_id, exc_info=True)
+            'Erro inesperado no logout.', exc_info=True)
         return jsonify({'erro': 'Erro inesperado no logout!'}), 500
 
 
@@ -1066,11 +1017,8 @@ def logout():
 @limiter.limit('100 per hour')
 @rota_protegida('passageiro', 'admin')
 def adicionar_passageiro_admin():
-    request_id = get_request_id()
     try:
-        logger.info(
-            '[request_id=%s] Adicionando passageiro...', 
-            request_id)
+        logger.info('Adicionando passageiro...')
 
         dados = validar_json()
 
@@ -1089,9 +1037,7 @@ def adicionar_passageiro_admin():
         faltando = [c for c in REGRAS if c not in dados or dados[c] is None]
 
         if faltando:
-            logger.warning(
-                "[request_id=%s] Campos obrigatórios: %s", 
-                request_id, ', '.join(faltando))
+            logger.warning("Campos obrigatórios: %s", ', '.join(faltando))
             return jsonify({'erro': f"Campos obrigatórios: {', '.join(faltando)}"}), 400
 
         for campo, regra in REGRAS.items():
@@ -1106,8 +1052,8 @@ def adicionar_passageiro_admin():
 
             except Exception:
                 logger.warning(
-                    '[request_id=%s] Valor inválido para %s: %s', 
-                    request_id, campo, dados.get(campo))
+                    'Valor inválido para %s: %s', 
+                    campo, dados.get(campo))
                 return jsonify({'erro': f'Valor inválido para {campo}'}), 400
 
         with conexao() as cursor:
@@ -1120,16 +1066,13 @@ def adicionar_passageiro_admin():
                 )
             
             novo_id = cursor.lastrowid
-            logger.info(
-                '[request_id=%s] Passageiro id=%s adicionado com sucesso.', 
-                request_id, novo_id)
+            logger.info('Passageiro id=%s adicionado com sucesso.', novo_id)
             return jsonify({'mensagem': 'Passageiro adicionado com sucesso!',
                             'id': novo_id}), 201
 
     except Exception:
         logger.error(
-            '[request_id=%s] Erro inesperado ao adicionar passageiro.', 
-            request_id, exc_info=True)
+            'Erro inesperado ao adicionar passageiro.', exc_info=True)
         return jsonify({'erro': 'Erro inesperado ao adicionar passageiro!'}), 500
 
 
@@ -1137,11 +1080,9 @@ def adicionar_passageiro_admin():
 @limiter.limit('100 per hour')
 @rota_protegida('passageiro', 'admin')
 def atualizar_passageiro_admin(id_passageiro):
-    request_id = get_request_id()
     try:
         logger.info(
-            '[request_id=%s] Atualizando passageiro id=%s...', 
-            request_id, id_passageiro)
+            'Atualizando passageiro id=%s...', id_passageiro)
 
         dados = validar_json()
 
@@ -1158,9 +1099,7 @@ def atualizar_passageiro_admin(id_passageiro):
         enviados = {k: v for k, v in dados.items() if k in REGRAS and v is not None}
 
         if not enviados:
-            logger.warning(
-                '[request_id=%s] Nenhum campo enviado para a atualização.', 
-                request_id)
+            logger.warning('Nenhum campo enviado para a atualização.')
             return jsonify({'erro': 'Envie ao menos um campo para atualizar!'}), 400
 
         for campo, valor in enviados.items():
@@ -1174,8 +1113,8 @@ def atualizar_passageiro_admin(id_passageiro):
 
             except Exception:
                 logger.warning(
-                    '[request_id=%s] Valor inválido para %s: %s', 
-                    request_id, campo, dados.get(campo))
+                    'Valor inválido para %s: %s', 
+                    campo, enviados.get(campo))
                 return jsonify({'erro': f'Valor inválido para {campo}!'}), 400
 
         set_sql = ", ".join(f"{campo} = %s" for campo in enviados.keys())
@@ -1192,25 +1131,21 @@ def atualizar_passageiro_admin(id_passageiro):
                 
                 if not cursor.fetchone():
                     logger.warning(
-                        '[request_id=%s] Passageiro id=%s não encontrado.', 
-                        request_id, id_passageiro)
+                        'Passageiro id=%s não encontrado.', id_passageiro)
                     return jsonify({'erro': 'Passageiro não encontrado!'}), 404
                 
                 logger.warning(
-                    '[request_id=%s] Passageiro id=%s bloqueado.', 
-                    request_id, id_passageiro)
+                    'Passageiro id=%s bloqueado.', id_passageiro)
                 return jsonify(
                     {'erro': 'Passageiro bloqueado não pode ser atualizado!'}), 409
 
             logger.info(
-                '[request_id=%s] Passageiro id=%s atualizado com sucesso.', 
-                request_id, id_passageiro)
+                'Passageiro id=%s atualizado com sucesso.', id_passageiro)
             return '', 204
 
     except Exception:
         logger.error(
-            '[request_id=%s] Erro inesperado '\
-            'ao atualizar passageiro:', request_id,  exc_info=True)
+            'Erro inesperado ao atualizar passageiro.',  exc_info=True)
         return jsonify({'erro': 'Erro inesperado ao atualizar passageiro!'}), 500
 
 
@@ -1218,11 +1153,9 @@ def atualizar_passageiro_admin(id_passageiro):
 @limiter.limit('100 per hour')
 @rota_protegida('passageiro', 'admin')
 def bloquear_passageiro_admin(id_passageiro):
-    request_id = get_request_id()
     try:
-        logger.info(
-            '[request_id=%s] Bloqueando passageiro id=%s...', 
-            request_id, id_passageiro)
+        logger.info('Bloqueando passageiro id=%s...', id_passageiro)
+        
         with conexao() as cursor:
             cursor.execute(
                 'SELECT status FROM passageiros WHERE id = %s', (id_passageiro,))
@@ -1231,28 +1164,24 @@ def bloquear_passageiro_admin(id_passageiro):
 
             if not passageiro:
                 logger.warning(
-                    '[request_id=%s] Passageiro id=%s não encontrado.', 
-                    request_id, id_passageiro)
+                    'Passageiro id=%s não encontrado.', id_passageiro)
                 return jsonify({'erro': 'Passageiro não encontrado!'}), 404
             
             if passageiro[0] == 'bloqueado':
                 logger.warning(
-                    '[request_id=%s] Passageiro id=%s já foi bloqueado.', 
-                    request_id, id_passageiro)
+                    'Passageiro id=%s já foi bloqueado.', id_passageiro)
                 return jsonify({'erro': 'Passageiro já foi bloqueado!'}), 409
             
             cursor.execute(
                 "UPDATE passageiros SET status = 'bloqueado' WHERE id = %s",
                 (id_passageiro,))
             logger.info(
-                '[request_id=%s] Passageiro id=%s bloqueado com sucesso.', 
-                request_id, id_passageiro)
+                'Passageiro id=%s bloqueado com sucesso.', id_passageiro)
             return '', 204
         
     except Exception:
         logger.error(
-            '[request_id=%s] Erro inesperado '\
-            'ao bloquear passageiro:', request_id, exc_info=True)
+            'Erro inesperado ao bloquear passageiro.', exc_info=True)
         return jsonify({'erro': 'Erro inesperado ao bloquear passageiro!'}), 500
 
 
@@ -1260,11 +1189,8 @@ def bloquear_passageiro_admin(id_passageiro):
 @limiter.limit('100 per hour')
 @rota_protegida('passageiro', 'admin')
 def reativar_passageiro_admin(id_passageiro):
-    request_id = get_request_id()
     try:
-        logger.info(
-            '[request_id=%s] Reativando passageiro com id=%s...', 
-            request_id, id_passageiro)
+        logger.info('Reativando passageiro com id=%s...', id_passageiro)
         with conexao() as cursor:
             cursor.execute(
                 'SELECT status FROM passageiros WHERE id = %s', (id_passageiro,))
@@ -1273,14 +1199,12 @@ def reativar_passageiro_admin(id_passageiro):
 
             if not passageiro:
                 logger.warning(
-                    '[request_id=%s] Passageiro id=%s não encontrado.', 
-                    request_id, id_passageiro)
+                    'Passageiro id=%s não encontrado.', id_passageiro)
                 return jsonify({'erro': 'Passsageiro não encontrado!'}), 404
             
             if passageiro[0] == 'ativo':
                 logger.warning(
-                    '[request_id=%s] Passageiro id=%s já foi ativado.', 
-                    request_id, id_passageiro)
+                    'Passageiro id=%s já foi ativado.', id_passageiro)
                 return jsonify({'erro': 'Passageiro já foi ativado!'}), 409
             
             cursor.execute(
@@ -1288,14 +1212,12 @@ def reativar_passageiro_admin(id_passageiro):
                 (id_passageiro,))
             
             logger.info(
-                '[request_id=%s] Passageiro id=%s reativado com sucesso.', 
-                request_id, id_passageiro)
+                'Passageiro id=%s reativado com sucesso.', id_passageiro)
             return '', 204
 
     except Exception:
         logger.error(
-            '[request_id=%s] Erro inesperado '\
-            'ao reativar passageiro:', request_id, exc_info=True)
+            'Erro inesperado ao reativar passageiro.', exc_info=True)
         return jsonify({'erro': 'Erro inesperado ao reativar passageiro!'}), 500
 
 
@@ -1310,21 +1232,19 @@ app2 = Flask('API2')
 @rota_protegida('motorista', 'admin')
 def listar_motoristas_admin():
     try:
-        logger.info(f'[request_id={g.request_id}] Listando motoristas...')
+        logger.info('Listando motoristas...')
 
         try:
             page = int(request.args.get('page', 1))
             limit = int(request.args.get('limit', 20))
         except ValueError as erro:
             logger.warning(
-                f'[request_id={g.request_id}] Parâmetros '\
-                f'de páginação inválidos: {str(erro)}')
+                'Parâmetros de páginação inválidos: %s', erro)
             return jsonify({'erro': 'Parâmetros de páginação inválidos!'}), 400
         
         if page < 1 or limit < 1 or limit > 50:
             logger.warning(
-                f'[request_id={g.request_id}] Parâmetros '\
-                f'inválidos: page={page}, limit={limit}')
+                'Parâmetros inválidos: page=%s, limit=%s', page, limit)
             return jsonify({'erro': 'Parâmetros de páginação inválidos!'}), 400
         
         offset = (page - 1) * limit
@@ -1355,9 +1275,7 @@ def listar_motoristas_admin():
 
             total_pages = math.ceil(total / limit) if limit else 0
 
-            logger.info(
-                f'[request_id={g.request_id}] Listagem '\
-                 'de motoristas bem-sucedida.')
+            logger.info('Listagem de motoristas bem-sucedida.')
             return jsonify({
                 'data': dados,
                 'pagination': {
@@ -1370,10 +1288,9 @@ def listar_motoristas_admin():
                 }
             }), 200
 
-    except Exception as erro:
+    except Exception:
         logger.error(
-            f'[request_id={g.request_id}] Erro inesperado '\
-            f'ao listar motoristas:', exc_info=True)
+            'Erro inesperado ao listar motoristas.', exc_info=True)
         return jsonify({'erro': 'Erro inesperado ao listar motoristas!'}), 500
 
 
@@ -1382,8 +1299,7 @@ def listar_motoristas_admin():
 @rota_protegida('motorista', 'admin')
 def buscar_motorista_admin(id_motorista):
     try:
-        logger.info(f'[request_id={g.request_id}] Buscando '\
-                    f'motorista id={id_motorista}...')
+        logger.info('Buscando motorista id=%s...', id_motorista)
         
         with conexao() as cursor:
             cursor.execute('''
@@ -1395,12 +1311,11 @@ def buscar_motorista_admin(id_motorista):
             dado = cursor.fetchone()
 
             if not dado:
-                logger.warning(f'[request_id={g.request_id}] Motorista '\
-                               f'{id_motorista} não encontrado.')
+                logger.warning('Motorista id=%s não encontrado.', id_motorista)
                 return jsonify({'erro': 'Motorista não encontrado!'}), 404
 
-            logger.info(f'[request_id={g.request_id}] Busca de '\
-                        f'motorista id={id_motorista} bem-sucedida.')
+            logger.info(
+                'Busca de motorista id=%s bem-sucedida.', id_motorista)
             return jsonify({
                 'id': dado[0],
                 'nome': dado[1],
@@ -1415,8 +1330,8 @@ def buscar_motorista_admin(id_motorista):
             }), 200
 
     except Exception:
-        logger.error(f'[request_id={g.request_id}] Erro inesperado '\
-                    f'ao buscar motorista:', exc_info=True)
+        logger.error(
+            'Erro inesperado ao buscar motorista.', exc_info=True)
         return jsonify({'erro': 'Erro inesperado ao buscar motorista!'}), 500
 
 
@@ -1425,7 +1340,7 @@ def buscar_motorista_admin(id_motorista):
 @rota_protegida('motorista', 'admin')
 def adicionar_motorista_admin():
     try:
-        logger.info(f'[request_id={g.request_id}] Adicionando motorista...')
+        logger.info('Adicionando motorista...')
 
         dados = validar_json()
 
@@ -1453,8 +1368,7 @@ def adicionar_motorista_admin():
         faltando = [c for c in REGRAS if c not in dados or dados[c] is None]
 
         if faltando:
-            logger.warning(f"[request_id={g.request_id}] "\
-                           f"Campos obrigatórios: {', '.join(faltando)}")
+            logger.warning("Campos obrigatórios: %s", ', '.join(faltando))
             return jsonify({'erro': f"Campos obrigatórios: {', '.join(faltando)}"}), 400
 
         for campo, regra in REGRAS.items():
@@ -1469,8 +1383,7 @@ def adicionar_motorista_admin():
 
             except Exception:
                 logger.warning(
-                    f'[request_id={g.request_id}] Valor inválido '\
-                    f'para {campo}: {dados.get(campo)}')
+                    'Valor inválido para %s: %s', campo, dados.get(campo))
                 return jsonify({'erro': f'Valor inválido para {campo}!'}), 400
 
         with conexao() as cursor:
@@ -1485,15 +1398,13 @@ def adicionar_motorista_admin():
 
             novo_id = cursor.lastrowid
             logger.info(
-                f'[request_id={g.request_id}] Motorista '\
-                f'id={novo_id} adicionado com sucesso.')
+                'Motorista id=%s adicionado com sucesso.', novo_id)
             return jsonify({'mensagem': 'Motorista adicionado!',
                             'id': novo_id}), 201
 
     except Exception:
         logger.error(
-            f'[request_id={g.request_id}] Erro inesperado '\
-            f'ao adicionar motorista:', exc_info=True)
+            'Erro inesperado ao adicionar motorista.', exc_info=True)
         return jsonify({'erro': 'Erro inesperado ao adicionar motorista!'}), 500
 
 
@@ -1503,8 +1414,7 @@ def adicionar_motorista_admin():
 def atualizar_motorista_admin(id_motorista):
     try:
         logger.info(
-            f'[request_id={g.request_id}] Atualizando '\
-            f'motorista id={id_motorista}...')
+            'Atualizando motorista id=%s...', id_motorista)
 
         dados = validar_json()
 
@@ -1530,8 +1440,7 @@ def atualizar_motorista_admin(id_motorista):
         enviados = {k: v for k, v in dados.items() if k in REGRAS and v is not None}
 
         if not enviados:
-            logger.warning(f'[request_id={g.request_id}] Nenhum '\
-                           f'campo enviado para a atualização.')
+            logger.warning('Nenhum campo enviado para a atualização.')
             return jsonify({'erro': 'Envie ao menos um campo para atualizar!'}), 400
 
         for campo, valor in enviados.items():
@@ -1545,8 +1454,7 @@ def atualizar_motorista_admin(id_motorista):
 
             except Exception:
                 logger.warning(
-                    f'[request_id={g.request_id}] Valor inválido '\
-                    f'para {campo}: {dados.get(campo)}')
+                    'Valor inválido para %s: %s', campo, enviados.get(campo))
                 return jsonify({'erro': f'Valor inválido para {campo}!'}), 400
 
 
@@ -1563,24 +1471,19 @@ def atualizar_motorista_admin(id_motorista):
                     (id_motorista,))
                 if not cursor.fetchone():
                     logger.warning(
-                        f'[request_id={g.request_id}] Motorista '\
-                        f'id={id_motorista} não encontrado.')
+                        'Motorista id=%s não encontrado.', id_motorista)
                     return jsonify({'erro': 'Motorista não encontrado!'}), 404
                 logger.warning(
-                    f'[request_id={g.request_id}] Motorista '\
-                    f'id={id_motorista} bloqueado.')
+                    'Motorista id=%s bloqueado.', id_motorista)
                 return jsonify(
                     {'erro': 'Motorista bloqueado não pode ser atualizado.'}), 409
 
-            logger.info(
-                f'[request_id={g.request_id}] Motorista '\
-                f'id={id_motorista} atualizado com sucesso.')
+            logger.info('Motorista id=%s atualizado com sucesso.', id_motorista)
             return '', 204
 
     except Exception:
         logger.error(
-            f'[request_id={g.request_id}] Erro inesperado '\
-            f'ao atualizar motorista:', exc_info=True)
+            'Erro inesperado ao atualizar motorista.', exc_info=True)
         return jsonify({'erro': 'Erro inesperado ao atualizar motorista!'}), 500
 
 
@@ -1589,9 +1492,8 @@ def atualizar_motorista_admin(id_motorista):
 @rota_protegida('motorista', 'admin')
 def bloquear_motorista_admin(id_motorista):
     try:
-        logger.info(
-            f'[request_id={g.request_id}] Bloqueando '\
-            f'motorista id={id_motorista}...')
+        logger.info('Bloqueando motorista id=%s...', id_motorista)
+
         with conexao() as cursor:
             cursor.execute(
                 'SELECT status FROM motoristas WHERE id = %s',
@@ -1600,29 +1502,26 @@ def bloquear_motorista_admin(id_motorista):
 
             if not motorista:
                 logger.warning(
-                    f'[request_id={g.request_id}] Motorista '\
-                    f'id={id_motorista} não encontrado.')
+                    'Motorista id=%s não encontrado.', id_motorista)
                 return jsonify({'erro': 'Motorista não encontrado!'}), 404
             
             if motorista[0] == 'bloqueado':
                 logger.warning(
-                    f'[request_id={g.request_id}] Motorista '\
-                    f'id={id_motorista} já está bloqueado.')
+                    'Motorista id=%s já está bloqueado.', id_motorista)
                 return jsonify(
-                    {'erro': 'Motorista bloqueado já está bloqueado!'}), 409
+                    {'erro': 'Motorista já está bloqueado!'}), 409
             
             cursor.execute('''
                 UPDATE motoristas SET
                      status = 'bloqueado' WHERE id = %s''',
                      (id_motorista,))
 
-            logger.info(f'[request_id={g.request_id}] Motorista bloqueado com sucesso.')
+            logger.info('Motorista id=%s bloqueado com sucesso.', id_motorista)
             return '', 204
         
     except Exception:
         logger.error(
-            f'[request_id={g.request_id}] Erro inesperado '\
-            f'ao bloquear motorista:', exc_info=True)
+            'Erro inesperado ao bloquear motorista.', exc_info=True)
         return jsonify({'erro': 'Erro inesperado ao bloquear motorista!'}), 500
 
 
@@ -1631,9 +1530,7 @@ def bloquear_motorista_admin(id_motorista):
 @rota_protegida('motorista', 'admin')
 def reativar_motorista_admin(id_motorista):
     try:
-        logger.info(
-            f'[request_id={g.request_id}] Reativando '\
-            f'motorista id={id_motorista}...')
+        logger.info('Reativando motorista id=%s...', id_motorista)
 
         with conexao() as cursor:
             cursor.execute(
@@ -1644,29 +1541,24 @@ def reativar_motorista_admin(id_motorista):
 
             if not motorista:
                 logger.warning(
-                    f'[request_id={g.request_id}] Motorista '\
-                    f'id={id_motorista} não encontrado.')
+                    'Motorista id=%s não encontrado.', id_motorista)
                 return jsonify({'erro': 'Motorista não encontrado!'}), 404
             
             if motorista[0] == 'ativo':
                 logger.warning(
-                    f'[request_id={g.request_id}] Motorista '\
-                    f'id={id_motorista} já está ativado.')
+                    'Motorista id=%s já está ativado.', id_motorista)
                 return jsonify({'erro': 'Motorista já está ativado!'}), 409
             
             cursor.execute(
                 "UPDATE motoristas SET status = 'ativo' WHERE id = %s",
                 (id_motorista,))
             
-            logger.info(
-                f'[request_id={g.request_id}] Motorista '\
-                f'id={id_motorista} reativado com sucesso.')
+            logger.info('Motorista id=%s reativado com sucesso.', id_motorista)
             return '', 204
         
     except Exception:
         logger.error(
-            f'[request_id={g.request_id}] Erro inesperado '\
-            f'ao reativar motorista:', exc_info=True)
+            'Erro inesperado ao reativar motorista.', exc_info=True)
         return jsonify({'erro': 'Erro inesperado ao reativar motorista!'}), 500
 
 
@@ -1681,21 +1573,19 @@ app3 = Flask('API3')
 @rota_protegida('passageiro', 'motorista', 'admin')
 def listar_viagens_admin():
     try:
-        logger.info(f'[request_id={g.request_id}] Listando viagens...')
+        logger.info('Listando viagens...')
 
         try:
             page = int(request.args.get('page', 1))
             limit = int(request.args.get('limit', 20))
         except ValueError as erro:
             logger.warning(
-                f'[request_id={g.request_id}] Parâmetros '\
-                f'de páginação inválidos: {str(erro)}')
+                'Parâmetros de páginação inválidos: %s', erro)
             return jsonify({'erro': 'Parâmetros de páginação inválidos!'}), 400
 
         if page < 1 or limit < 1 or limit > 50:
             logger.warning(
-                f'[request_id={g.request_id}] Parâmetros '\
-                f'de páginação inválidos.')
+                'Parâmetros inválidos: page=%s, limit=%s', page, limit)
             return jsonify({'erro': 'Parâmetros de páginação inválidos!'}), 400
         
         offset = (page - 1) * limit
@@ -1724,8 +1614,7 @@ def listar_viagens_admin():
 
             total_pages = math.ceil(total / limit) if limit else 0
 
-            logger.info(
-                f'[request_id={g.request_id}] Listagem de viagens bem-sucedida.')
+            logger.info('Listagem de viagens bem-sucedida.')
             return jsonify({
                 'data': dados,
                 'pagination': {
@@ -1739,8 +1628,7 @@ def listar_viagens_admin():
             }), 200
 
     except Exception:
-        logger.error(f'[request_id={g.request_id}] Erro '\
-                     f'inesperado ao listar viagens:', exc_info=True)
+        logger.error('Erro inesperado ao listar viagens.', exc_info=True)
         return jsonify({'erro': 'Erro inesperado ao listar viagens!'}), 500
 
 
@@ -1749,8 +1637,7 @@ def listar_viagens_admin():
 @rota_protegida('passageiro', 'motorista', 'admin')
 def buscar_viagem_admin(id_viagem):
     try:
-        logger.info(
-            f'[request_id={g.request_id}] Buscando viagem id={id_viagem}...')
+        logger.info('Buscando viagem id=%s...', id_viagem)
 
         with conexao() as cursor:
             cursor.execute('''
@@ -1761,12 +1648,10 @@ def buscar_viagem_admin(id_viagem):
             dado = cursor.fetchone()
 
             if not dado:
-                logger.warning(f'[request_id={g.request_id}] Viagem '\
-                               f'id={id_viagem} não encontrada.')
+                logger.warning('Viagem id=%s não encontrada.', id_viagem)
                 return jsonify({'erro': 'Viagem não encontrada!'}), 404
 
-            logger.info(
-                f'[request_id={g.request_id}] Busca de viagem bem-sucedida.')
+            logger.info('Busca de viagem id=%s bem-sucedida.', id_viagem)
             return jsonify({
                 'id': dado[0],
                 'id_passageiro': dado[1],
@@ -1781,8 +1666,7 @@ def buscar_viagem_admin(id_viagem):
 
     except Exception:
         logger.error(
-            f'[request_id={g.request_id}] Erro '\
-            f'inesperado ao buscar viagem:', exc_info=True)
+            'Erro inesperado ao buscar viagem.', exc_info=True)
         return jsonify({'erro': 'Erro inesperado ao buscar viagem!'}), 500
 
 
@@ -1791,8 +1675,7 @@ def buscar_viagem_admin(id_viagem):
 @rota_protegida('passageiro', 'motorista', 'admin')
 def detalhar_viagem_admin(id_viagem):
     try:
-        logger.info(
-            f'[request_id={g.request_id}] Detalhando viagem id={id_viagem}...')
+        logger.info('Detalhando viagem id=%s...', id_viagem)
 
         with conexao() as cursor:
             cursor.execute('''
@@ -1806,9 +1689,7 @@ def detalhar_viagem_admin(id_viagem):
             rows = cursor.fetchall()
 
             if not rows:
-                logger.warning(
-                    f'[request_id={g.request_id}] Viagem '\
-                    f'id={id_viagem} não encontrada.')
+                logger.warning('Viagem id=%s não encontrada.', id_viagem)
                 return jsonify({'erro': 'Viagem não encontrada!'}), 404
             
             viagem = {
@@ -1835,14 +1716,13 @@ def detalhar_viagem_admin(id_viagem):
                         'endereco_atualizado_em': r[15]
                     }
 
-            logger.info(f'[request_id={g.request_id}] Detalhes '\
-                        f'de viagem id={id_viagem} retornados com sucesso.')
+            logger.info(
+                'Detalhes de viagem id=%s retornados com sucesso.', id_viagem)
             return jsonify(viagem), 200
     
     except Exception:
         logger.error(
-            f'[request_id={g.request_id}] Erro '\
-            f'inesperado ao detalhar viagem:', exc_info=True)
+            'Erro inesperado ao detalhar viagem.', exc_info=True)
         return jsonify({'erro': 'Erro inesperado ao detalhar viagem!'}), 500
     
 
@@ -1851,23 +1731,22 @@ def detalhar_viagem_admin(id_viagem):
 @rota_protegida('passageiro', 'motorista', 'admin')
 def criar_viagem_admin():
     try:
-        logger.info(f'[request_id={g.request_id}] Criando viagem...')
+        logger.info('Criando viagem...')
 
         dados = validar_json()
 
         if 'enderecos' not in dados or not dados['enderecos']:
-            logger.warning(f'[request_id={g.request_id}] Endereços não enviado.')
+            logger.warning('Endereços não enviado.')
             return jsonify({'erro': 'Viagens deve ter enderecos!'}), 400
 
         if not isinstance(dados['enderecos'], list):
-            logger.warning(f'[request_id={g.request_id}] Endereços deve ser uma lista.')
+            logger.warning('Endereços deve ser uma lista.')
             return jsonify({'erro': 'Endereços deve ser uma lista!'}), 400
         
         tipo = [str(e.get('tipo')).strip().lower() for e in dados['enderecos']]
         if tipo.count('origem') != 1 or tipo.count('destino') != 1:
             logger.warning(
-                f'[request_id={g.request_id}] Viagem '\
-                 'deve ter exatamente uma origem e um destino.')
+                'Viagem deve ter exatamente uma origem e um destino.')
             return jsonify({'erro':
                 'Viagem deve ter exatamente uma origem e um destino!'}), 400
 
@@ -1906,9 +1785,7 @@ def criar_viagem_admin():
         faltando = [c for c in REGRAS_VIAGENS if c not in dados or dados[c] is None]
 
         if faltando:
-            logger.warning(
-                f"[request_id={g.request_id}] "\
-                f"Campos obrigatórios: {', '.join(faltando)}")
+            logger.warning("Campos obrigatórios: %s", ', '.join(faltando))
             return jsonify({'erro': f"Campos obrigatórios: {', '.join(faltando)}"}), 400
 
         for campo, regra in REGRAS_VIAGENS.items():
@@ -1923,8 +1800,7 @@ def criar_viagem_admin():
 
             except Exception:
                 logger.warning(
-                    f'[request_id={g.request_id}] Valor '\
-                    f'inválido para {campo}: {dados.get(campo)}')
+                    'Valor inválido para %s: %s', campo, dados.get(campo))
                 return jsonify({'erro': f'Valor inválido para {campo}!'}), 400
 
         with conexao() as cursor:
@@ -1936,14 +1812,12 @@ def criar_viagem_admin():
 
             if not passageiro:
                 logger.warning(
-                    f"[request_id={g.request_id}] Passageiro "\
-                    f"{dados['id_passageiro']} não encontrado.")
+                    "Passageiro id=%s não encontrado.", dados['id_passageiro'])
                 return jsonify({'erro': 'Passageiro não encontrado!'}), 404
             
             if passageiro[0] == 'bloqueado':
                 logger.warning(
-                    f"[request_id={g.request_id}] Passageiro "\
-                    f"id={dados['id_passageiro']} bloqueado.")
+                    "Passageiro id=%s bloqueado.", dados['id_passageiro'])
                 return jsonify({'erro': 'Passageiro inativo para viagem!'}), 409
             
             cursor.execute('''
@@ -1954,11 +1828,8 @@ def criar_viagem_admin():
             
             if cursor.fetchone():
                 logger.warning(
-                    f"[request_id={g.request_id}] Viagem de passageiro "\
-                    f"id={dados['id_passageiro']} já existe.")
-                return jsonify(
-                    {'erro': 'Viagem de passageiro já existe!'}
-                    ), 409
+                    "Viagem de passageiro id=%s já existe.", dados['id_passageiro'])
+                return jsonify({'erro': 'Viagem de passageiro já existe!'}), 409
 
             cursor.execute('''
                 SELECT status
@@ -1969,14 +1840,12 @@ def criar_viagem_admin():
 
             if not motorista:
                 logger.warning(
-                    f"[request_id={g.request_id}] Motorista "\
-                    f"{dados['id_motorista']} não encontrado.")
+                    "Motorista id=%s não encontrado.", dados['id_motorista'])
                 return jsonify({'erro': 'Motorista não encontrado!'}), 404
             
             if motorista[0] == 'bloqueado':
                 logger.warning(
-                    f"[request_id={g.request_id}] Motorista "\
-                    f"id={dados['id_motorista']} bloqueado.")
+                    "Motorista id=%s bloqueado.", dados['id_motorista'])
                 return jsonify({'erro': 'Motorista inativo para viagem!'}), 409
             
             cursor.execute('''
@@ -1987,8 +1856,7 @@ def criar_viagem_admin():
             
             if cursor.fetchone():
                 logger.warning(
-                    f"[request_id={g.request_id}] Motorista "\
-                    f"id={dados['id_motorista']} não está disponível.")
+                    "Motorista id=%s não está disponível.", dados['id_motorista'])
                 return jsonify({'erro': 'Motorista não está disponível no momento!'}), 409
 
             try:
@@ -1997,8 +1865,7 @@ def criar_viagem_admin():
                     Decimal('0.01'))
             except InvalidOperation as erro:
                 logger.warning(
-                    f'[request_id={g.request_id}] Erro '\
-                    f'ao válidar dados: {str(erro)}')
+                    'Erro ao válidar dados: %s', erro)
                 return jsonify({'erro': 'Erro ao válidar dados enviados!'}), 400
 
             total = (valor_por_km * km).quantize(Decimal('0.01'))
@@ -2019,8 +1886,8 @@ def criar_viagem_admin():
                 
                 if faltando:
                     logger.warning(
-                        f"[request_id={g.request_id}] Campos "\
-                        f"obrigatórios no endereço: {', '.join(faltando)}")
+                        "Campos obrigatórios no endereço: %s", 
+                        ', '.join(faltando))
                     return jsonify(
                         {'erro': f'''Campos obrigatórios no endereço:
                                      {', '.join(faltando)}'''}), 400
@@ -2037,8 +1904,7 @@ def criar_viagem_admin():
                     
                     except Exception:
                         logger.warning(
-                            f'[request_id={g.request_id}] Valor '\
-                            f'inválido para {campo}: {endereco.get(campo)}')
+                            'Valor inválido para %s: %s', campo, endereco.get(campo))
                         return jsonify({'erro': f'Valor inválido para {campo}!'}), 400
 
                 cursor.execute('''
@@ -2053,9 +1919,7 @@ def criar_viagem_admin():
                         endereco['cidade'],
                         endereco['estado']))
 
-            logger.info(
-                f'[request_id={g.request_id}] Viagem '
-                f'id={id_viagem} criada com sucesso.')
+            logger.info('Viagem id=%s criada com sucesso.', id_viagem)
             return jsonify({
                 'mensagem': 'Viagem criada com sucesso!',
                 'id': id_viagem,
@@ -2064,8 +1928,7 @@ def criar_viagem_admin():
 
     except Exception:
         logger.error(
-            f'[request_id={g.request_id}] Erro '\
-            f'inesperado ao criar viagem:', exc_info=True)
+            'Erro inesperado ao criar viagem.', exc_info=True)
         return jsonify({'erro': 'Erro inesperado ao criar viagem!'}), 500
     
 
@@ -2075,8 +1938,7 @@ def criar_viagem_admin():
 def atualizar_endereco_origem_admin(id_viagem):
     try:
         logger.info(
-            f'[request_id={g.request_id}] Atualizando '\
-            f'endereço de viagem id={id_viagem} do tipo origem...')
+            'Atualizando endereço de viagem id=%s do tipo origem...', id_viagem)
         
         dados = validar_json()
 
@@ -2099,9 +1961,7 @@ def atualizar_endereco_origem_admin(id_viagem):
         enviados = {k: v for k, v in dados.items() if k in REGRAS and v is not None}
 
         if not enviados:
-            logger.warning(
-                f"[request_id={g.request_id}] Nenhum "\
-                f"campo enviado para a atualização.")
+            logger.warning("Nenhum campo enviado para a atualização.")
             return jsonify({'erro': 'Envie ao menos um campo para atualizar!'}), 400
         
         for campo, valor in enviados.items():
@@ -2115,8 +1975,7 @@ def atualizar_endereco_origem_admin(id_viagem):
 
             except Exception:
                 logger.warning(
-                    f'[request_id={g.request_id}] Valor '\
-                    f'inválido para {campo}: {dados.get(campo)}')
+                    'Valor inválido para %s: %s', campo, enviados.get(campo))
                 return jsonify({'erro': f'Valor inválido para {campo}!'}), 400
             
         set_sql = f', '.join(f"{campo} = %s" for campo in enviados.keys())
@@ -2133,14 +1992,12 @@ def atualizar_endereco_origem_admin(id_viagem):
 
             if not status:
                 logger.warning(
-                    f'[request_id={g.request_id}] Viagem '\
-                    f'id={id_viagem} não encontrada.')
+                    'Viagem id=%s não encontrada.', id_viagem)
                 return jsonify({'erro': 'Viagem não encontrada!'}), 404
             
             if status[0] != 'criada':
                 logger.warning(
-                    f'[request_id={g.request_id}] Endereço '\
-                    f'de viagem id={id_viagem} não pode ser alterado.')
+                    'Endereço de viagem id=%s não pode ser alterado.', id_viagem)
                 return jsonify(
                     {'erro': 'Endereço só pode ser alterado com a viagem criada!'}), 409
             
@@ -2151,22 +2008,21 @@ def atualizar_endereco_origem_admin(id_viagem):
 
             if not cursor.fetchone():
                 logger.warning(
-                    f'[request_id={g.request_id}] Endereço de viagem '\
-                    f'id={id_viagem} do tipo origem não encontrado.')
+                    'Endereço de viagem id=%s do tipo origem não encontrado.', id_viagem)
                 return jsonify({
                     'erro': 'Endereço de viagem do tipo origem não encontrado!'}), 404
             
             cursor.execute(query, valores)
 
             logger.info(
-                f'[request_id={g.request_id}] Endereço de viagem '\
-                f'id={id_viagem} do tipo origem atualizado com sucesso.')
+                'Endereço de viagem id=%s do tipo origem atualizado com sucesso.', 
+                id_viagem)
             return '', 204
         
     except Exception:
         logger.error(
-            f'[request_id={g.request_id}] Erro inesperado ao atualizar '\
-            f'endereço de viagem do tipo origem:', exc_info=True)
+            'Erro inesperado ao atualizar endereço de viagem do tipo origem.',
+            exc_info=True)
         return jsonify({
             'erro': '''Erro inesperado ao atualizar endereço
                        de viagem do tipo origem!'''}), 500
@@ -2178,8 +2034,7 @@ def atualizar_endereco_origem_admin(id_viagem):
 def atualizar_endereco_destino_admin(id_viagem):
     try:
         logger.info(
-            f'[request_id={g.request_id}] Atualizando endereço '\
-            f'de viagem id={id_viagem} do tipo destino...')
+            'Atualizando endereço de viagem id=%s do tipo destino...', id_viagem)
 
         dados = validar_json()
 
@@ -2202,8 +2057,7 @@ def atualizar_endereco_destino_admin(id_viagem):
         enviados = {k: v for k, v in dados.items() if k in REGRAS and v is not None}
 
         if not enviados:
-            logger.warning(f'[request_id={g.request_id}] Nenhum '\
-                           f'campo enviado para a atualização.')
+            logger.warning('Nenhum campo enviado para a atualização.')
             return jsonify({'erro': 'Envie ao menos um campo para atualizar!'}), 400
         
         for campo, valor in enviados.items():
@@ -2217,8 +2071,7 @@ def atualizar_endereco_destino_admin(id_viagem):
 
             except Exception:
                 logger.warning(
-                    f'[request_id={g.request_id}] Valor '\
-                    f'inválido para {campo}: {dados.get(campo)}.')
+                    'Valor inválido para %s: %s.', campo, enviados.get(campo))
                 return jsonify({'erro': f'Valor inválido para {campo}!'}), 400
             
         set_sql = f', '.join(f"{campo} = %s" for campo in enviados.keys())
@@ -2235,14 +2088,12 @@ def atualizar_endereco_destino_admin(id_viagem):
 
             if not status:
                 logger.warning(
-                    f'[request_id={g.request_id}] Viagem '\
-                    f'id={id_viagem} não encontrada.')
+                    'Viagem id=%s não encontrada.', id_viagem)
                 return jsonify({'erro': 'Viagem não encontrada!'}), 404
             
             if status[0] != 'criada':
                 logger.warning(
-                    f'[request_id={g.request_id}] Endereço de viagem '\
-                    f'id={id_viagem} não pode ser alterado.')
+                    'Endereço de viagem id=%s não pode ser alterado.', id_viagem)
                 return jsonify(
                     {'erro': 'Endereço só pode ser alterado com a viagem criada!'}), 409
             
@@ -2253,22 +2104,22 @@ def atualizar_endereco_destino_admin(id_viagem):
             
             if not cursor.fetchone():
                 logger.warning(
-                    f'[request_id={g.request_id}] Endereço de viagem '\
-                    f'id={id_viagem} do tipo destino não encontrado.')
+                    'Endereço de viagem id=%s do tipo destino não encontrado.', 
+                    id_viagem)
                 return jsonify(
                     {'erro': 'Endereço de viagem do tipo destino não encontrado.'}), 404
             
             cursor.execute(query, valores)
 
             logger.info(
-                f'[request_id={g.request_id}] Endereço de viagem '\
-                f'id={id_viagem} do tipo destino atualizado com sucesso.')
+                'Endereço de viagem id=%s do tipo destino atualizado com sucesso.', 
+                id_viagem)
             return '', 204
     
     except Exception:
         logger.error(
-            f'[request_id={g.request_id}] Erro inesperado ao atualizar '\
-            f'endereço de viagem do tipo destino:', exc_info=True)
+            'Erro inesperado ao atualizar endereço de viagem do tipo destino.', 
+            exc_info=True)
         return jsonify(
             {'erro': '''Erro inesperado ao atualizar endereço
                         de viagem do tipo destino!'''}), 500
@@ -2279,8 +2130,7 @@ def atualizar_endereco_destino_admin(id_viagem):
 @rota_protegida('passageiro', 'motorista', 'admin')
 def cancelar_viagem_admin(id_viagem):
     try:
-        logger.info(
-            f'[request_id={g.request_id}] Cancelar viagem com id={id_viagem}...')
+        logger.info('Cancelar viagem id=%s...', id_viagem)
 
         with conexao() as cursor:
             cursor.execute(
@@ -2290,22 +2140,20 @@ def cancelar_viagem_admin(id_viagem):
             if cursor.rowcount == 0:
                 cursor.execute('SELECT id FROM viagens WHERE id = %s', (id_viagem,))
                 if not cursor.fetchone():
-                    logger.warning(f'[request_id={g.request_id}] Viagem '\
-                                   f'id={id_viagem} não encontrada.')
+                    logger.warning('Viagem id=%s não encontrada.', id_viagem)
                     return jsonify({'erro': 'Viagem não encontrada!'}), 404
                 logger.warning(
-                    f'[request_id={g.request_id}] Viagem id={id_viagem} já cancelada, '\
-                    'finalizada, iniciada ou aguardando pagamento não pode ser cancelada.')
+                    'Cancelamento inválido para viagem id=%s. Status incompatível.',
+                    id_viagem)
                 return jsonify(
-                    {'erro': '''Viagem já cancelada, finalizada,
-                      iniciada ou aguardando pagamento não pode ser cancelada!'''}), 409
+                    {'erro': '''Cancelamento inválido para viagem
+                                id=%s. Status incompatível!'''}), 409
             
-            logger.info(f'[request_id={g.request_id}] Viagem cancelada com sucesso.')
+            logger.info('Viagem id=%s cancelada com sucesso.', id_viagem)
             return '', 204
     
     except Exception:
-        logger.error(f'[request_id={g.request_id}] Erro '\
-                     f'inesperado ao cancelar viagem:', exc_info=True)
+        logger.error('Erro inesperado ao cancelar viagem.', exc_info=True)
         return jsonify({'erro': 'Erro inesperado ao cancelar viagem!'}), 500
 
 
@@ -2314,8 +2162,7 @@ def cancelar_viagem_admin(id_viagem):
 @rota_protegida('passageiro', 'motorista', 'admin')
 def iniciar_viagem_admin(id_viagem):
     try:
-        logger.info(
-            f'[request_id={g.request_id}] Iniciando viagem com id={id_viagem}...')
+        logger.info('Iniciando viagem id=%s...', id_viagem)
 
         with conexao() as cursor:
             cursor.execute(
@@ -2329,20 +2176,18 @@ def iniciar_viagem_admin(id_viagem):
                     (id_viagem,))
                 if not cursor.fetchone():
                     logger.warning(
-                        f'[request_id={g.request_id}] '\
-                        f'Viagem id={id_viagem} não encontrada.')
+                        'Viagem id=%s não encontrada.', id_viagem)
                     return jsonify({'erro': 'Viagem não encontrada!'}), 404
-                logger.warning(f'[request_id={g.request_id}] Viagem '\
-                              f'id={id_viagem} precisar estar criada.')
+                logger.warning(
+                    'Viagem id=%s precisar estar criada para ser iniciada.', id_viagem)
                 return jsonify(
                     {'erro': 'Viagem precisar estar criada para ser iniciada!'}), 409
             
-            logger.info(f'[request_id={g.request_id}] Viagem iniciada com sucesso.')
+            logger.info('Viagem id=%s iniciada com sucesso.', id_viagem)
             return '', 204
             
     except Exception:
-        logger.error(f'[request_id={g.request_id}] Erro '\
-                     f'inesperado ao iniciar viagem:', exc_info=True)
+        logger.error('Erro inesperado ao iniciar viagem.', exc_info=True)
         return jsonify({'erro': 'Erro inesperado ao iniciar viagem!'}), 500
     
 
@@ -2352,8 +2197,7 @@ def iniciar_viagem_admin(id_viagem):
 def aguardando_pagamento_viagem_admin(id_viagem):
     try:
         logger.info(
-            f'[request_id={g.request_id}] Aguardando '\
-            f'pagamento de viagem id={id_viagem}...')
+            'Aguardando pagamento de viagem id=%s...', id_viagem)
 
         with conexao() as cursor:
             cursor.execute(
@@ -2367,27 +2211,24 @@ def aguardando_pagamento_viagem_admin(id_viagem):
                     (id_viagem,))
                 if not cursor.fetchone():
                     logger.warning(
-                        f'[request_id={g.request_id}] Viagem '\
-                        f'id={id_viagem} não encontrada.')
+                        'Viagem id=%s não encontrada.', id_viagem)
                     return jsonify({'erro': 'Viagem não encontrada!'}), 404
                 logger.warning(
-                    f'[request_id={g.request_id}] Viagem '\
-                    f'id={id_viagem} não está em_andamento.')
+                    'Viagem id=%s Viagem deve estar em andamento para aguardar pagamento.',
+                      id_viagem)
                 return jsonify(
-                    {'erro': 'Viagem deve estar em_andamento para aguardar pagamento!'}
+                    {'erro': 'Viagem deve estar em andamento para aguardar pagamento!'}
                     ), 409
                 
             logger.info(
-                f'[request_id={g.request_id}] Viagem '\
-                f'id={id_viagem} aguardando pagamento.')
+                'Viagem id=%s aguardando pagamento.', id_viagem)
             return '', 204
             
     except Exception:
         logger.error(
-            f'[request_id={g.request_id}] Erro inesperado '\
-            f'ao aguardar pagamento de viagem:', exc_info=True)
+            'Erro inesperado ao aguardar pagamento de viagem.', exc_info=True)
         return jsonify({'erro': 'Erro inesperado ao aguardar pagamento de viagem!'}), 500
-    
+
 
 register_erro_handlers(app3)
 
@@ -2401,22 +2242,24 @@ app4 = Flask('API4')
 def listar_pagamentos_pix_passageiro(id_passageiro):
     try:
         logger.info(
-            f'request_id={g.request_id} | listando pagamentos '\
-            f'PIX de passageiro com id={id_passageiro}...')
+            'Listando pagamentos PIX de passageiro id=%s...', id_passageiro)
         
         if g.id_passageiro != id_passageiro:
-            logger.warning(f'request_id={g.request_id} | acesso não autorizado.')
+            logger.warning(
+                'Acesso não autorizado | id_passageiro=%s | token_sub=%s', 
+                id_passageiro, g.id_passageiro)
             return jsonify({'erro': 'Acesso não autorizado!'}), 403
         
         try:
             page = int(request.args.get('page', 1))
             limit = int(request.args.get('limit', 20))
-        except ValueError:
-            logger.warning('Parâmetros de páginação inválidos.')
+        except ValueError as erro:
+            logger.warning('Parâmetros de páginação inválidos: %s', erro)
             return jsonify({'erro': 'Parâmetros de páginação inválidos!'}), 400
 
         if page < 1 or limit < 1 or limit > 50:
-            logger.warning('Parâmetros de páginação inválidos.')
+            logger.warning(
+                'Parâmetros inválidos: page=%s, limit=%s', page, limit)
             return jsonify({'erro': 'Parâmetros de páginação inválidos!'}), 400
 
         offset = (page - 1) * limit
@@ -2449,19 +2292,20 @@ def listar_pagamentos_pix_passageiro(id_passageiro):
 
             if not dados:
                 logger.info(
-                    f'request_id={g.request_id} | nenhum pagamento '\
-                     'via PIX encontrado.')
+                    'Nenhum pagamento PIX de passageiro id=%s encontrado.',
+                    id_passageiro)
                 return jsonify([]), 200
             
             logger.info(
-                f'request_id={g.request_id} | listagem de pagamentos '\
-                'via PIX bem-sucedida.')
+                'Listagem de pagamentos PIX de passageiro id=%s bem-sucedida.', 
+                id_passageiro)
             return jsonify(dados), 200
     
-    except Exception as erro:
-        logger.error(f'request_id={g.request_id} | erro inesperado '\
-                     f'ao listar pagamentos via PIX: {str(erro)}')
-        return jsonify({'erro': 'Erro inesperado ao listar pagamentos PIX!'}), 500
+    except Exception:
+        logger.error(
+            'Erro inesperado ao listar pagamentos via PIX de passageiro.', exc_info=True)
+        return jsonify(
+            {'erro': 'Erro inesperado ao listar pagamentos PIX de passageiro!'}), 500
     
 
 @app4.route('/passageiros/<int:id_passageiro>/pagamentos/pix/<int:id_pagamento_pix>',
@@ -2470,11 +2314,13 @@ def listar_pagamentos_pix_passageiro(id_passageiro):
 @rota_protegida('passageiro')
 def buscar_pagamento_pix_passageiro(id_passageiro, id_pagamento_pix):
     try:
-        logger.info(f'request_id={g.request_id} | '\
-                     f'buscando pagamento PIX de passageiro com id={id_passageiro}')
+        logger.info(
+            'Buscando pagamento PIX de passageiro id=%s', id_passageiro)
         
         if g.id_passageiro != id_passageiro:
-            logger.warning(f'request_id={g.request_id} | acesso não autorizado.')
+            logger.warning(
+                'Acesso não autorizado | id_passageiro=%s | token_sub=%s', 
+                id_passageiro, g.id_passageiro)
             return jsonify({'erro': 'Acesso não autorizado!'}), 403
         
         with conexao() as cursor:
@@ -2489,12 +2335,12 @@ def buscar_pagamento_pix_passageiro(id_passageiro, id_pagamento_pix):
             dado = cursor.fetchone()
 
             if not dado:
-                logger.warning(f'request_id={g.request_id} | '\
-                               f'pagamento PIX id={id_pagamento_pix} não encontrado.')
-                return jsonify({'erro': 'Pagamento PIX não encontrado!'}), 404
+                logger.warning(
+                    'Pagamento PIX de passageiro id=%s não encontrado.', id_passageiro)
+                return jsonify({'erro': 'Pagamento PIX de passageiro não encontrado!'}), 404
             
-            logger.info(f'request_id={g.request_id} | '\
-                        f'busca de pagamento PIX id={id_pagamento_pix} bem-sucedida.')
+            logger.info(
+                'Busca de pagamento PIX de passageiro id=%s bem-sucedida.', id_passageiro)
             return jsonify({
                 'id': dado[0],
                 'id_viagem': dado[1],
@@ -2511,10 +2357,11 @@ def buscar_pagamento_pix_passageiro(id_passageiro, id_pagamento_pix):
                 'atualizado_em': dado[12]
             }), 200
     
-    except Exception as erro:
-        logger.error(f'request_id={g.request_id} | '\
-                     f'erro inesperado ao buscar pagamento PIX: {str(erro)}')
-        return jsonify({'erro': 'Erro inesperado ao buscar pagamento PIX!'}), 500
+    except Exception:
+        logger.error(
+            'Erro inesperado ao buscar pagamento PIX de passageiro.', exc_info=True)
+        return jsonify(
+            {'erro': 'Erro inesperado ao buscar pagamento PIX de passageiro!'}), 500
 
 
 @app4.route('/admin/pagamentos/pix', methods=['GET'])
@@ -2522,18 +2369,19 @@ def buscar_pagamento_pix_passageiro(id_passageiro, id_pagamento_pix):
 @rota_protegida('passageiro', 'admin')
 def listar_pagamentos_pix_admin():
     try:
-        logger.info(f'request_id={g.request_id} | listando pagamentos PIX...')
+        logger.info('Listando pagamentos PIX...')
 
         try:
             page = int(request.args.get('page', 1))
             limit = int(request.args.get('limit', 20))
-        except ValueError:
-            logger.warning('Parâmetros de páginação inválidos.')
+        except ValueError as erro:
+            logger.warning('Parâmetros de páginação inválidos: %s', erro)
             return jsonify({'erro': 'Parâmetros de páginação inválidos!'}), 400
 
         if page < 1 or limit < 1 or limit > 50:
-            logger.warning('Parâmetros de paginação inválidos.')
-            return jsonify({'erro': 'Parâmetros de paginação inválidos!'}), 400
+            logger.warning(
+                'Parâmetros inválidos: page=%s, limit=%s', page, limit)
+            return jsonify({'erro': 'Parâmetros de páginação inválidos!'}), 400
         
         offset = (page - 1) * limit
 
@@ -2562,17 +2410,14 @@ def listar_pagamentos_pix_admin():
             } for p in cursor.fetchall()]
 
             if not dados:
-                logger.info(f'request_id={g.request_id} | '\
-                            'Nenhum pagamento PIX encontrado.')
+                logger.info('Nenhum pagamento PIX encontrado.')
                 return jsonify([]), 200
 
-            logger.info(f'request_id={g.request_id} | '\
-                        'listagem de pagamentos PIX bem-sucedida.')
+            logger.info('Listagem de pagamentos PIX bem-sucedida.')
             return jsonify(dados), 200
 
-    except Exception as erro:
-        logger.error(f'request_id={g.request_id} | '\
-                     f'erro inesperado ao listar pagamentos PIX: {str(erro)}')
+    except Exception:
+        logger.error('Erro inesperado ao listar pagamentos PIX.', exc_info=True)
         return jsonify({'erro': 'Erro inesperado ao listar pagamentos PIX!'}), 500
 
 
@@ -2581,9 +2426,7 @@ def listar_pagamentos_pix_admin():
 @rota_protegida('passageiro', 'admin')
 def buscar_pagamento_pix_admin(id_pagamento_pix):
     try:
-        logger.info(
-            f'request_id={g.request_id} | '\
-            f'buscando pagamento PIX com id={id_pagamento_pix}...')
+        logger.info('Buscando pagamento PIX id=%s...', id_pagamento_pix)
 
         with conexao() as cursor:
             cursor.execute('''
@@ -2596,14 +2439,10 @@ def buscar_pagamento_pix_admin(id_pagamento_pix):
             dado = cursor.fetchone()
 
             if not dado:
-                logger.warning(
-                    f'request_id={g.request_id} | '\
-                    f'pagamento PIX id={id_pagamento_pix} não encontrado.')
+                logger.warning('Pagamento PIX id=%s não encontrado.', id_pagamento_pix)
                 return jsonify({'erro': 'Pagamento PIX não encontrado!'}), 404
             
-            logger.info(
-                f'request_id={g.request_id} | '\
-                f'busca de pagamento PIX id={id_pagamento_pix} bem-sucedida.')
+            logger.info('Busca de pagamento PIX id=%s bem-sucedida.', id_pagamento_pix)
             return jsonify({
                 'id': dado[0],
                 'id_viagem': dado[1],
@@ -2620,10 +2459,9 @@ def buscar_pagamento_pix_admin(id_pagamento_pix):
                 'atualizado_em': dado[12]
             }), 200
         
-    except Exception as erro:
+    except Exception:
         logger.error(
-            f'request_id={g.request_id} | erro inesperado '\
-            f'ao buscar pagamento PIX: {str(erro)}')
+            'Erro inesperado ao buscar pagamento PIX.', exc_info=True)
         return jsonify({'erro': 'Erro inesperado ao buscar pagamento PIX!'}), 500
     
 
@@ -2632,8 +2470,7 @@ def buscar_pagamento_pix_admin(id_pagamento_pix):
 @rota_protegida('admin')
 def ajustar_pagamento_pix_admin(id_pagamento_pix):
     try:
-        logger.info(
-            f'request_id={g.request_id} | ajuste financeiro pix id={id_pagamento_pix}')
+        logger.info('Ajuste financeiro de pagamento PIX id=%s', id_pagamento_pix)
         
         dados = validar_json()
 
@@ -2652,8 +2489,7 @@ def ajustar_pagamento_pix_admin(id_pagamento_pix):
         faltando = [c for c in REGRAS if c not in dados or dados[c] is None]
 
         if faltando:
-            logger.warning(f"request_id={g.request_id} | "\
-                           f"campos obrigatórios: {', '.join(faltando)}")
+            logger.warning("Campos obrigatórios: %s", ', '.join(faltando))
             return jsonify({'erro': f"Campos obrigatórios: {', '.join(faltando)}"}), 400
         
         for campo, regra in REGRAS.items():
@@ -2667,85 +2503,70 @@ def ajustar_pagamento_pix_admin(id_pagamento_pix):
                 dados[campo] = valor
 
             except Exception:
-                logger.warning(f'request_id={g.request_id} | valor inválido para {campo}: {dados.get(campo)}')
+                logger.warning(
+                    'Valor inválido para %s: %s', campo, dados.get(campo))
                 return jsonify({'erro': f'Valor inválido para {campo}!'}), 400
             
         with conexao() as cursor:
-            try:
-                cursor.execute('START TRANSACTION')
+            cursor.execute(
+                'SELECT status FROM pagamentos_pix WHERE id = %s FOR UPDATE',
+                (id_pagamento_pix,))
+            
+            status = cursor.fetchone()
 
-                cursor.execute(
-                    'SELECT status FROM pagamentos_pix WHERE id = %s FOR UPDATE',
+            if not status:
+                logger.warning(
+                    'Pagamento PIX id=%s não encontrado.', id_pagamento_pix)
+                return jsonify({'erro': 'Pagamento PIX não encontrado!'}), 404
+
+            if status[0] != 'confirmado':
+                logger.warning(
+                    'Pagamento PIX id=%s não confirmado não pode ser ajustado',
+                      id_pagamento_pix)
+                return jsonify(
+                    {'erro': 'Ajuste permitido apenas para PIX confirmado.'}), 409
+            
+            cursor.execute('''
+                SELECT v.id_motorista FROM viagens v
+                    INNER JOIN pagamentos_pix p ON v.id = p.id_viagem
+                    WHERE p.id = %s''', (id_pagamento_pix,))
+            
+            viagem = cursor.fetchone()
+
+            if not viagem:
+                logger.warning(
+                    'Viagem com pagamento PIX id=%s não encontrada.', id_pagamento_pix)
+                return jsonify(
+                    {'erro': 'Viagem com pagamento PIX não encontrada!'}), 404
+            
+            cursor.execute(
+                "SELECT id FROM movimentacoes_financeiras"\
+                "   WHERE id_pagamento_pix = %s AND tipo = 'ajuste'"\
+                "   FOR UPDATE",
                     (id_pagamento_pix,))
-                
-                pagamento = cursor.fetchone()
-
-                if not pagamento:
-                    logger.warning(f'request_id={g.request_id} pagamento PIX '\
-                                   f'id={id_pagamento_pix} não encontrado.')
-                    raise NotFound('Pagamento PIX não encontrado!')
-                
-                status = pagamento[0]
-
-                if status != 'confirmado':
-                    logger.warning(f'request_id={g.request_id} | pagamento PIX '\
-                                   f'id={id_pagamento_pix} não confirmado '\
-                                   f'não pode ser ajustado')
-                    raise Conflict('Ajuste permitido apenas para PIX confirmado.')
-                
-                cursor.execute('''
-                    SELECT v.id_motorista FROM viagens v
-                        INNER JOIN pagamentos_pix p ON v.id = p.id_viagem
-                        WHERE p.id = %s''', (id_pagamento_pix,))
-                
-                viagem = cursor.fetchone()
-
-                if not viagem:
-                    logger.warning(f'request_id={g.request_id} | viagem do pagamento PIX '\
-                                  f'id={id_pagamento_pix} não encontrada.')
-                    raise NotFound('Viagem do pagamento PIX não encontrada!')
-                
-                cursor.execute(
-                    "SELECT id FROM movimentacoes_financeiras"\
-                    "   WHERE id_pagamento_pix = %s AND tipo = 'ajuste'"\
-                    "   FOR UPDATE",
-                        (id_pagamento_pix,))
-                
-                if cursor.fetchone():
-                    logger.warning(f'request_id={g.request_id} | pagamento PIX '\
-                                   f'id={id_pagamento_pix} já foi ajustado.')
-                    raise Conflict('Pagamento PIX já foi ajustado!')
-                
-                cursor.execute('''
-                    INSERT INTO movimentacoes_financeiras
-                        (id_pagamento_pix, id_motorista, tipo, origem,
-                         status, valor, impacto_saldo, descricao)
-                         VALUES
-                         (%s, %s, 'ajuste', 'manual', 'confirmada',
-                          %s, %s, %s)''',
-                         (id_pagamento_pix, viagem[0], dados['valor'],
-                         dados['impacto_saldo'], dados['descricao']))
-                
-                cursor.execute('COMMIT')
-
-            except Exception:
-                cursor.execute('ROLLBACK')
-                raise
-
+            
+            if cursor.fetchone():
+                logger.warning(
+                    'Pagamento PIX id=%s já foi ajustado.', id_pagamento_pix)
+                return jsonify({'erro': 'Pagamento PIX já foi ajustado!'}), 409
+            
+            cursor.execute('''
+                INSERT INTO movimentacoes_financeiras
+                    (id_pagamento_pix, id_motorista, tipo, origem,
+                        status, valor, impacto_saldo, descricao)
+                        VALUES
+                        (%s, %s, 'ajuste', 'manual', 'confirmada',
+                        %s, %s, %s)''',
+                        (id_pagamento_pix, viagem[0], dados['valor'],
+                        dados['impacto_saldo'], dados['descricao']))
+            
             logger.info(
-                f"request_id={g.request_id} | "\
-                f"EVENT=PIX_ADJUSTMENT pagamento={id_pagamento_pix} "\
-                f"valor={dados['valor']} impacto_saldo={dados['impacto_saldo']}")
+                "EVENT=PIX_ADJUSTMENT pagamento=%s valor=%s impacto_saldo=%s",
+                id_pagamento_pix, dados['valor'], dados['impacto_saldo'])
             return jsonify({'mensagem': 'Ajuste realizado com sucesso!'}), 201
-        
-    except (NotFound, Conflict) as erro:
-        logger.warning(f'request_id={g.request_id} | '\
-                       f'erro de válidação de dados: {erro.description}')
-        return jsonify({'erro': erro.description}), erro.code
     
-    except Exception as erro:
-        logger.error(f'request_id={g.request_id} | '\
-                     f'erro inesperado ao ajustar pagamento PIX: {str(erro)}')
+    except Exception:
+        logger.error('Erro inesperado ao ajustar pagamento PIX.', exc_info=True)
         return jsonify({'erro': 'Erro inesperado ao ajustar pagamento PIX!'}), 500
 
 
@@ -2754,192 +2575,166 @@ def ajustar_pagamento_pix_admin(id_pagamento_pix):
 @rota_protegida('passageiro', 'admin')
 def criar_pagamento_pix_admin():
     try:
-        logger.info(f'request_id={g.request_id} | criando pagamento PIX...')
+        logger.info('Criando pagamento PIX...')
 
         dados = validar_json()
 
         if 'id_viagem' not in dados or dados['id_viagem'] is None:
-            logger.warning(f'request_id={g.request_id} | id_viagem inválido.')
+            logger.warning('Id_viagem inválido.')
             return jsonify({'erro': 'Campo id_viagem válido é obrigatório!'}), 400
         
         try:
             dados['id_viagem'] = int(dados['id_viagem'])
-        except ValueError:
-            logger.warning(f'request_id={g.request_id} | id_viagem inválido.')
+        except ValueError as erro:
+            logger.warning('Id_viagem inválido: %s', erro)
             return jsonify({'erro': 'Id_viagem inválido!'}), 400
 
         with conexao() as cursor:
-            try:
-                cursor.execute('START TRANSACTION')
-
-                cursor.execute(
-                    "SELECT id FROM pagamentos_pix WHERE id_viagem = %s" \
-                    "   AND status = 'pendente'", (dados['id_viagem'],))
-                
-                if cursor.fetchone():
-                    logger.warning(
-                        f"request_id={g.request_id} | pagamento PIX para viagem "\
-                        f"id={dados['id_viagem']} já existe.")
-                    raise Conflict('Já existe um pagamento PIX pendente para esta viagem!')
-                
-                cursor.execute(
-                    "SELECT id_passageiro, id_motorista, total, status" \
-                    " FROM viagens WHERE id = %s FOR UPDATE",
-                    (dados['id_viagem'],))
-                
-                viagem = cursor.fetchone()
-                
-                if not viagem:
-                    logger.warning(
-                        f"request_id={g.request_id} | Viagem "\
-                        f"id={dados['id_viagem']} não encontrada.")
-                    raise NotFound('Viagem não encontrada!')
-                
-                id_passageiro, id_motorista, total, status = viagem
-
-                if status != 'aguardando_pagamento':
-                    logger.warning(
-                        f"request_id={g.request_id} | Viagem id={dados['id_viagem']} "\
-                         "não está aguardando pagamento.")
-                    raise Conflict('Viagem não está aguardando pagamento!')
-                
-                try:
-                    total = Decimal(str(total)).quantize(Decimal('0.01'))
-                except InvalidOperation:
-                    logger.warning(f'request_id={g.request_id} | '\
-                                   'operação monetária inválida.')
-                    raise BadRequest('Erro de operação monetária!')
-
-                cursor.execute(
-                    'SELECT id FROM passageiros WHERE id = %s',
-                    (id_passageiro,))
-                
-                if not cursor.fetchone():
-                    logger.warning(
-                        f"request_id={g.request_id} | "\
-                        f"passageiro id={id_passageiro} não encontrado.")
-                    raise NotFound('Passageiro não encontrado!')
-                
-                cursor.execute(
-                    'SELECT id FROM motoristas WHERE id = %s', 
-                    (id_motorista,))
-                
-                if not cursor.fetchone():
-                    logger.warning(
-                        f'request_id={g.request_id} | '\
-                        f'Motorista id={id_motorista} não encontrado.')
-                    raise NotFound('Motorista não encontrado!')
-                
-                cursor.execute(
-                    "SELECT nome_recebedor, chave_pix, status" \
-                    "   FROM chave_pix_motorista" \
-                    "   WHERE id_motorista = %s", 
-                    (id_motorista,))
-                
-                chave_pix_moto = cursor.fetchone()
-
-                if not chave_pix_moto:
-                    logger.warning(
-                        f'request_id={g.request_id} | '\
-                        f'chave PIX de motorista id={id_motorista} não encontrada.')
-                    raise NotFound('Chave PIX de motorista não encontrada!')
-                
-                nome_recebedor, chave_pix, status = chave_pix_moto
-
-                if status == 'removida':
-                    logger.warning(
-                        f'request_id={g.request_id} | '\
-                        f'chave PIX de motorista id={id_motorista} foi removida.')
-                    raise Conflict('Chave PIX de motorista foi removida!')
-                
-                idempotency_key = (request.headers.get('Idempotency-Key'))
-                if not idempotency_key:
-                    logger.warning(
-                        f'request_id={g.request_id} | '\
-                        f'Idempotency-key é obrigatório.')
-                    raise BadRequest(
-                        'Idempotency-key é obrigatório. Gere um UUID e envie no header!')
-
-                try:
-                    uuid.UUID(idempotency_key)
-                except ValueError:
-                    logger.warning(f'request_id={g.request_id} | '\
-                                   f'Idempotency-Key inválida.')
-                    raise BadRequest('Idempotency-Key inválida. Use o formato UUID v4!')
-
-                cursor.execute('''
-                    SELECT id, qr_code_payload FROM pagamentos_pix
-                        WHERE idempotency_key = %s FOR UPDATE''', 
-                        (idempotency_key,))
-                
-                existente = cursor.fetchone()
-                if existente:
-                    logger.info(
-                        f'request_id={g.request_id} | '\
-                        f'pagamentos PIX idempotency replay detectado.')
-                    return jsonify({
-                        'id': existente[0],
-                        'QR Code': existente[1]
-                    }), 200
-                
-                txid = ''.join(
-                    random.choices(string.ascii_uppercase + string.digits, k=26)
-                )
-                qr_code_payload = gerar_qr_pix(
-                    chave_pix=chave_pix,
-                    valor=total,
-                    txid=txid,
-                    nome=nome_recebedor
-                )
-                expira_em = datetime.now(timezone.utc) + timedelta(minutes=30)
-                
-                cursor.execute('''
-                    INSERT INTO pagamentos_pix
-                        (id_viagem, id_passageiro, txid, idempotency_key, valor,
-                        qr_code_payload, status, liquidado_em, expirado_em, expira_em)
-                        VALUES (%s, %s, %s, %s, %s, %s, 'pendente', NULL, NULL, %s)''', 
-                        (dados['id_viagem'], id_passageiro, txid,
-                         idempotency_key, total, qr_code_payload, expira_em))
-                
-                novo_id = cursor.lastrowid
-
-                vencimento = expira_em
-
-                cursor.execute('''
-                INSERT INTO movimentacoes_financeiras
-                    (id_pagamento_pix, id_motorista, tipo, origem, status, valor,
-                     impacto_saldo, descricao, tipo_referencia,
-                     liquidado_em, data_vencimento) 
-                     VALUES 
-                    (%s, %s, 'credito', 'pix', 'pendente', %s, 'bloqueado',
-                    'Pagamento de viagem via PIX', 'viagem', NULL, %s)''',
-                    (novo_id, id_motorista, total, vencimento))
-
-                cursor.execute('COMMIT')
-
-                logger.info(
-                    f'request_id={g.request_id} | '\
-                    f'pagamento PIX criado id={novo_id}.')
-                return jsonify({
-                    'mensagem': 'Pagamento PIX gerado!',
-                    'id': novo_id,
-                    'pix_copia_e_cola': qr_code_payload,
-                    'qr_code_url': f'/pagamentos/pix/{novo_id}/qrcode'}), 201
+            cursor.execute(
+                "SELECT id FROM pagamentos_pix WHERE id_viagem = %s" \
+                "   AND status = 'pendente'", (dados['id_viagem'],))
             
-            except Exception:
-                cursor.execute('ROLLBACK')
-                raise
+            if cursor.fetchone():
+                logger.warning(
+                    "Pagamento PIX para viagem id=%s já existe.", dados['id_viagem'])
+                return jsonify(
+                    {'erro': 'Já existe um pagamento PIX pendente para esta viagem!'}), 409
+            
+            cursor.execute(
+                "SELECT id_passageiro, id_motorista, total, status" \
+                " FROM viagens WHERE id = %s FOR UPDATE",
+                (dados['id_viagem'],))
+            
+            viagem = cursor.fetchone()
+            
+            if not viagem:
+                logger.warning(
+                    "Viagem id=%s não encontrada.", dados['id_viagem'])
+                return jsonify({'erro': 'Viagem não encontrada!'}), 404
+            
+            id_passageiro, id_motorista, total, status = viagem
 
-    except (BadRequest, Conflict, NotFound) as erro:
-        logger.warning(
-            f'request_id={g.request_id} | erro de validação: {erro.description}')
-        return jsonify({'erro': erro.description}), erro.code
+            if status != 'aguardando_pagamento':
+                logger.warning(
+                    "Viagem id=%s não está aguardando pagamento.")
+                return jsonify(
+                    {'erro': 'Viagem não está aguardando pagamento!'}), 409
+            
+            try:
+                total = Decimal(str(total)).quantize(Decimal('0.01'))
+            except InvalidOperation:
+                logger.warning('Operação monetária inválida.')
+                return jsonify({'erro': 'Erro de operação monetária!'}), 400
+
+            cursor.execute(
+                'SELECT id FROM passageiros WHERE id = %s',
+                (id_passageiro,))
+            
+            if not cursor.fetchone():
+                logger.warning(
+                    "Passageiro id=%s não encontrado.", id_passageiro)
+                return jsonify({'erro': 'Passageiro não encontrado!'}), 404
+            
+            cursor.execute(
+                'SELECT id FROM motoristas WHERE id = %s', 
+                (id_motorista,))
+            
+            if not cursor.fetchone():
+                logger.warning(
+                    'Motorista id=%s não encontrado.', id_motorista)
+                return jsonify({'erro': 'Motorista não encontrado!'}), 404
+            
+            cursor.execute(
+                "SELECT nome_recebedor, chave_pix, status" \
+                "   FROM chave_pix_motorista" \
+                "   WHERE id_motorista = %s", 
+                (id_motorista,))
+            
+            chave_pix_moto = cursor.fetchone()
+
+            if not chave_pix_moto:
+                logger.warning(
+                    'Chave PIX de motorista id=%s não encontrada.', id_motorista)
+                return jsonify({'erro': 'Chave PIX de motorista não encontrada!'}), 404
+            
+            nome_recebedor, chave_pix, status = chave_pix_moto
+
+            if status == 'removida':
+                logger.warning(
+                    'Chave PIX de motorista id=%s foi removida.', id_motorista)
+                return jsonify({'erro': 'Chave PIX de motorista foi removida!'}), 409
+            
+            idempotency_key = (request.headers.get('Idempotency-Key'))
+            if not idempotency_key:
+                logger.warning('Idempotency-key ausente ao criar pagamento PIX.')
+                return jsonify({'erro': 
+                    'Idempotency-key ausente. Gere um UUID e envie no header!'}), 400
+
+            try:
+                uuid.UUID(idempotency_key)
+            except ValueError as erro:
+                logger.warning('Idempotency-Key inválida: %s', erro)
+                return jsonify(
+                    {'erro': 'Idempotency-Key inválida. Use o formato UUID v4!'}), 400
+
+            cursor.execute('''
+                SELECT id, qr_code_payload FROM pagamentos_pix
+                    WHERE idempotency_key = %s FOR UPDATE''', 
+                    (idempotency_key,))
+            
+            existente = cursor.fetchone()
+            if existente:
+                logger.info('Pagamentos PIX idempotency replay detectado.')
+                return jsonify({
+                    'id': existente[0],
+                    'pix_copia_e_cola': existente[1]
+                }), 200
+            
+            txid = ''.join(
+                random.choices(string.ascii_uppercase + string.digits, k=26)
+            )
+            qr_code_payload = gerar_qr_pix(
+                chave_pix=chave_pix,
+                valor=total,
+                txid=txid,
+                nome=nome_recebedor
+            )
+            expira_em = datetime.now(timezone.utc) + timedelta(minutes=30)
+            
+            cursor.execute('''
+                INSERT INTO pagamentos_pix
+                    (id_viagem, id_passageiro, txid, idempotency_key, valor,
+                    qr_code_payload, status, liquidado_em, expirado_em, expira_em)
+                    VALUES (%s, %s, %s, %s, %s, %s, 'pendente', NULL, NULL, %s)''', 
+                    (dados['id_viagem'], id_passageiro, txid,
+                        idempotency_key, total, qr_code_payload, expira_em))
+            
+            id_pagamento_pix = cursor.lastrowid
+
+            vencimento = expira_em
+
+            cursor.execute('''
+            INSERT INTO movimentacoes_financeiras
+                (id_pagamento_pix, id_motorista, tipo, origem, status, valor,
+                    impacto_saldo, descricao, tipo_referencia,
+                    liquidado_em, data_vencimento) 
+                    VALUES 
+                (%s, %s, 'credito', 'pix', 'pendente', %s, 'bloqueado',
+                'Pagamento de viagem via PIX', 'viagem', NULL, %s)''',
+                (id_pagamento_pix, id_motorista, total, vencimento))
+
+            logger.info('Pagamento PIX criado id=%s.', id_pagamento_pix)
+            return jsonify({
+                'mensagem': 'Pagamento PIX gerado!',
+                'id': id_pagamento_pix,
+                'pix_copia_e_cola': qr_code_payload,
+                'qr_code_url': f'/pagamentos/pix/{id_pagamento_pix}/qrcode'}), 201
     
-    except Exception as erro:
+    except Exception:
         logger.error(
-            f'request_id={g.request_id} | erro inesperado '\
-            f'ao criar pagamento PIX: {str(erro)}')
+            'Erro inesperado ao criar pagamento PIX.', exc_info=True)
         return jsonify({'erro': 'Erro inesperado ao criar pagamento PIX!'}), 500
+
 
 
 @app4.route('/admin/pagamentos/pix/<int:id_pagamento_pix>/confirmar', methods=['PATCH'])
@@ -2948,86 +2743,69 @@ def criar_pagamento_pix_admin():
 def confirmar_pagamento_pix_admin(id_pagamento_pix):
     try:
         logger.info(
-            f'request_id={g.request_id} | '\
-            f'confirmando pagamento PIX id={id_pagamento_pix}...')
+            'Confirmando pagamento PIX id=%s...', id_pagamento_pix)
 
         with conexao() as cursor:
-            try:
-                cursor.execute('START TRANSACTION')
+            cursor.execute('''
+                SELECT p.status, p.id_viagem, v.status
+                    FROM pagamentos_pix p INNER JOIN viagens v
+                    ON v.id = p.id_viagem WHERE p.id = %s FOR UPDATE''',
+                    (id_pagamento_pix,))
+            
+            pagamento = cursor.fetchone()
 
-                cursor.execute('''
-                    SELECT p.status, p.id_viagem, v.status
-                        FROM pagamentos_pix p INNER JOIN viagens v
-                        ON v.id = p.id_viagem WHERE p.id = %s FOR UPDATE''',
-                        (id_pagamento_pix,))
-                
-                pagamento = cursor.fetchone()
-
-                if not pagamento:
-                    logger.warning(f'request_id={g.request_id} | '\
-                                   f'pagamento PIX id={id_pagamento_pix} não encontrado.')
-                    raise NotFound('Pagamento PIX não encontrado!')
-                
-                status_pagamento_pix, id_viagem, status_viagem = pagamento
-                
-                if status_pagamento_pix != 'pendente':
-                    logger.warning(f'request_id={g.request_id} | '\
-                                   f'pagamento PIX id={id_pagamento_pix} não está pendente.')
-                    raise Conflict('Pagamento PIX não está pendente!')
-                
-                if status_viagem != 'aguardando_pagamento':
-                    logger.warning(
-                        f'request_id={g.request_id} | '\
-                        f'viagem id={id_viagem} não está aguardando pagamento.')
-                    raise Conflict('Viagem não está aguardando pagamento!')
-                
-                cursor.execute(
-                    "SELECT id FROM movimentacoes_financeiras" \
-                    "   WHERE id_pagamento_pix = %s" \
-                    "   AND status = 'confirmada' FOR UPDATE",
-                       (id_pagamento_pix,))
-                
-                if cursor.fetchone():
-                    logger.warning(f'request_id={g.request_id} | '\
-                                   f'pagamento PIX id={id_pagamento_pix} já foi confirmado.')
-                    raise Conflict('Pagamento PIX já foi confirmado!')
-                
-                cursor.execute(
-                    "UPDATE pagamentos_pix SET status = 'confirmado'," \
-                    "   liquidado_em = NOW() WHERE id = %s"
-                    "   AND status = 'pendente'",
-                        (id_pagamento_pix,))
-                
-                cursor.execute(
-                    "UPDATE movimentacoes_financeiras SET status = 'confirmada'," \
-                    "   impacto_saldo = 'disponivel', liquidado_em = NOW()" \
-                    "   WHERE id_pagamento_pix = %s AND status = 'pendente'"
-                    "   AND data_vencimento >= NOW()",
-                        (id_pagamento_pix,))
-                
-                cursor.execute(
-                    "UPDATE viagens SET status = 'finalizada'" \
-                    "   WHERE id = %s AND status = 'aguardando_pagamento'",
-                        (id_viagem,))
-                
-                cursor.execute('COMMIT')
-                
-                logger.info(f'request_id={g.request_id} | EVENT=PIX_CONFIRMED '\
-                            f'viagem={id_viagem} id_pagamento_pix={id_pagamento_pix}.')
-                return '', 204
-        
-            except Exception:
-                cursor.execute('ROLLBACK')
-                raise
-
-    except (NotFound, Conflict) as erro:
-        logger.warning(f'request_id={g.request_id} | '\
-                       f'erro de válidação de dados: {erro.description}')
-        return jsonify({'erro': erro.description}), erro.code
+            if not pagamento:
+                logger.warning('Pagamento PIX id=%s não encontrado.', id_pagamento_pix)
+                return jsonify({'erro': 'Pagamento PIX não encontrado!'}), 404
+            
+            status_pagamento_pix, id_viagem, status_viagem = pagamento
+            
+            if status_pagamento_pix != 'pendente':
+                logger.warning(
+                    'Pagamento PIX id=%s não está pendente.', id_pagamento_pix)
+                return jsonify({'erro': 'Pagamento PIX não está pendente!'}), 409
+            
+            if status_viagem != 'aguardando_pagamento':
+                logger.warning(
+                    'Viagem id=%s não está aguardando pagamento.', id_viagem)
+                return jsonify({'erro': 'Viagem não está aguardando pagamento!'}), 409
+            
+            cursor.execute(
+                "SELECT id FROM movimentacoes_financeiras" \
+                "   WHERE id_pagamento_pix = %s" \
+                "   AND status = 'confirmada' FOR UPDATE",
+                    (id_pagamento_pix,))
+            
+            if cursor.fetchone():
+                logger.warning(
+                    'Pagamento PIX id=%s já foi confirmado.', id_pagamento_pix)
+                return jsonify({'erro': 'Pagamento PIX já foi confirmado!'}), 409
+            
+            cursor.execute(
+                "UPDATE pagamentos_pix SET status = 'confirmado'," \
+                "   liquidado_em = NOW() WHERE id = %s"
+                "   AND status = 'pendente'",
+                    (id_pagamento_pix,))
+            
+            cursor.execute(
+                "UPDATE movimentacoes_financeiras SET status = 'confirmada'," \
+                "   impacto_saldo = 'disponivel', liquidado_em = NOW()" \
+                "   WHERE id_pagamento_pix = %s AND status = 'pendente'"
+                "   AND data_vencimento >= NOW()",
+                    (id_pagamento_pix,))
+            
+            cursor.execute(
+                "UPDATE viagens SET status = 'finalizada'" \
+                "   WHERE id = %s AND status = 'aguardando_pagamento'",
+                    (id_viagem,))
+            
+            logger.info(
+                'EVENT=PIX_CONFIRMED viagem=%s id_pagamento_pix=%s.', 
+                id_viagem, id_pagamento_pix)
+            return '', 204
     
-    except Exception as erro:
-        logger.error(f'request_id={g.request_id} | '\
-                     f'erro inesperado ao confirmar pagamento PIX: {str(erro)}')
+    except Exception:
+        logger.error('Erro inesperado ao confirmar pagamento PIX.', exc_info=True)
         return jsonify({'erro': 'Erro inesperado ao confirmar pagamento PIX!'}), 500
     
 
@@ -3036,67 +2814,53 @@ def confirmar_pagamento_pix_admin(id_pagamento_pix):
 @rota_protegida('passageiro', 'admin')
 def expirar_pagamento_pix_admin(id_pagamento_pix):
     try:
-        logger.info(f'request_id={g.request_id} | admin solicitando '\
-                    f'expiração do pagamento PIX id={id_pagamento_pix}')
+        logger.info(
+            'Admin solicitando expiração do pagamento PIX id=%s', id_pagamento_pix)
         
         with conexao() as cursor:
-            try:
-                cursor.execute('START TRANSACTION')
+            cursor.execute(
+                'SELECT status FROM pagamentos_pix' \
+                '   WHERE id = %s FOR UPDATE',
+                    (id_pagamento_pix,))
+            
+            status = cursor.fetchone()
 
-                cursor.execute(
-                    'SELECT status FROM pagamentos_pix' \
-                    '   WHERE id = %s FOR UPDATE',
-                       (id_pagamento_pix,))
-                
-                pagamento = cursor.fetchone()
+            if not status:
+                logger.warning(
+                    'Pagamento PIX id=%s não encontrado.', id_pagamento_pix)
+                return jsonify({'erro': 'Pagamento PIX não encontrado!'}), 404
 
-                if not pagamento:
-                    logger.warning(f'request_id={g.request_id} | '\
-                                f'pagamento PIX id={id_pagamento_pix} não encontrado.')
-                    raise NotFound('Pagamento PIX não encontrado!')
-                
-                status = pagamento[0]
+            if status[0] != 'pendente':
+                logger.warning(
+                    'Tentativa de expirar pagamento não pendente' \
+                    ' | id_pagamento_pix=%s | status_atual=%s.', 
+                    id_pagamento_pix, status[0])
+                return jsonify(
+                    {'erro': 'Apenas pagamentos com status PENDENTE podem ser expirados!'}
+                    ), 409
 
-                if status != 'pendente':
-                    logger.warning(
-                        f'request_id={g.request_id} | tentativa de expirar pagamento '\
-                        f'não pendente | id_pagamento_pix={id_pagamento_pix} | '\
-                        f'status_atual={status}.')
-                    raise Conflict(
-                        'Apenas pagamentos com status PENDENTE podem ser expirados!')
-
-                cursor.execute(
-                    "UPDATE pagamentos_pix SET status = 'expirado'," \
-                    "   expirado_em = NOW() WHERE id = %s",
-                      (id_pagamento_pix,))
-                
-                cursor.execute(
-                    "UPDATE movimentacoes_financeiras SET status = 'expirada'" \
-                    "   WHERE id_pagamento_pix = %s AND status = 'pendente'",
-                        (id_pagamento_pix,))
-                
-                cursor.execute('COMMIT')
-
-            except Exception:
-                cursor.execute('ROLLBACK')
-                raise
-
-            logger.info(f'request_id={g.request_id} | '\
-                        f'pagamento PIX id={id_pagamento_pix} expirado.')
+            cursor.execute(
+                "UPDATE pagamentos_pix SET status = 'expirado'," \
+                "   expirado_em = NOW() WHERE id = %s AND status = 'pendente'",
+                    (id_pagamento_pix,))
+            
+            cursor.execute(
+                "UPDATE movimentacoes_financeiras SET status = 'expirada'" \
+                "   WHERE id_pagamento_pix = %s AND status = 'pendente'",
+                    (id_pagamento_pix,))
+        
+            logger.info('Pagamento PIX id=%s expirado com sucesso.', id_pagamento_pix)
             return '', 204
-        
-    except (NotFound, Conflict) as erro:
-        logger.warning(f'request_id={g.request_id} | '\
-                       f'erro de válidação de dados: {erro.description}')
-        return jsonify({'erro': erro.description}), erro.code
-        
-    except Exception as erro:
-        logger.error(f'request_id={g.request_id} | '\
-                     f'erro inesperado ao expirar pagamento PIX: {str(erro)}')
+    
+    except Exception:
+        logger.error('Erro inesperado ao expirar pagamento PIX.', exc_info=True)
         return jsonify({'erro': 'Erro inesperado ao expirar pagamento PIX!'}), 500
     
 
 register_erro_handlers(app4)
+
+
+init_request_tracing(app1, app2, app3, app4)
             
 
 def start_api(app, port):
