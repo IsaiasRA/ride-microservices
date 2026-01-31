@@ -1,22 +1,19 @@
 from dotenv import load_dotenv
 from flask import jsonify, request, g
 from datetime import datetime, timedelta, timezone
-from app.log import configurar_logging
+from app.log import get_logger
 from typing import Tuple, Dict, Any
 from main import conexao
-from app.request_tracing import RequestIdAdapter
 from app.refresh_tokens import buscar_role_usuario
 from functools import wraps
 import jwt
 import os
-import logging
 
 
 load_dotenv()
 
-configurar_logging()
-base_logger = logging.getLogger(__name__)
-logger = RequestIdAdapter(base_logger, {})
+
+logger = get_logger(__name__)
 
 
 SECRET_KEY = os.getenv("SECRET_KEY")

@@ -1,11 +1,9 @@
 from flask import jsonify, request
-from app.log import configurar_logging
+from app.log import get_logger
 from werkzeug.exceptions import BadRequest
-import logging
 
 
-configurar_logging()
-logger = logging.getLogger(__name__)
+logger = get_logger(__name__)
 
 
 def validar_json():
@@ -26,8 +24,8 @@ def validar_json():
         logger.warning(f'JSON malformado! Dados inválidos no corpo da requisição.')
         return jsonify({'erro': 'JSON malformado. Dados inválidos!'}), 400
     
-    except Exception as erro:
-        logger.error(f'Erro inesperado ao válidar JSON: {str(erro)}')
+    except Exception:
+        logger.error('Erro inesperado ao válidar JSON.', exc_info=True)
         return jsonify({'erro': 'Erro inesperado ao válidar JSON!'}), 500
 
 

@@ -1,11 +1,8 @@
 from flask import Flask, jsonify, request, g
 from contextlib import closing, contextmanager
-from werkzeug.exceptions import (BadRequest,
-                                  NotFound,
-                                  Conflict)
 from app.error import (tratamento_erro_mysql,
                          register_erro_handlers)
-from app.log import configurar_logging
+from app.log import get_logger
 from app.validation import validar_json, formatar_nome
 from app.auth import (gerar_tokens,
                         rota_protegida,
@@ -20,12 +17,10 @@ from app.brute_force import (ip_bloqueado,
                                  limpar_falhas,
                                   limiter)
 from app.gerador_qr_code import gerar_qr_pix
-from app.request_tracing import (RequestIdAdapter,
-                                  init_request_tracing)
+from app.request_tracing import init_request_tracing
 from decimal import Decimal, InvalidOperation
 from datetime import datetime, timezone, timedelta
 import threading
-import logging
 import bcrypt
 import re
 import mysql.connector
@@ -35,9 +30,7 @@ import math
 import uuid
 
 
-configurar_logging()
-base_logger = logging.getLogger(__name__)
-logger = RequestIdAdapter(base_logger, {})
+logger = get_logger(__name__)
 
 
 app1 = Flask('API1')

@@ -1,4 +1,5 @@
 from logging.handlers import RotatingFileHandler
+from app.request_tracing import RequestIdAdapter
 import os
 import logging
 
@@ -29,3 +30,9 @@ def configurar_logging():
 
     logger.addHandler(file_handler)
     logger.addHandler(console)
+
+
+def get_logger(name):
+    configurar_logging()
+    base_logger = logging.getLogger(name)
+    return RequestIdAdapter(base_logger, {})
