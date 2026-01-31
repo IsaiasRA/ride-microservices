@@ -36,9 +36,6 @@ logger = get_logger(__name__)
 app1 = Flask('API1')
 
 
-limiter.init_app(app1)
-
-
 @contextmanager
 def criar_banco():
     with closing(mysql.connector.connect(
