@@ -596,8 +596,8 @@ with conexao() as cursor:
     cursor.execute('''
         CREATE TABLE IF NOT EXISTS movimentacoes_financeiras (
             id BIGINT UNSIGNED AUTO_INCREMENT PRIMARY KEY,
-            id_pagamento_pix BIGINT UNSIGNED NOT NULL,
             id_motorista INT UNSIGNED NOT NULL,
+            id_pagamento_pix BIGINT UNSIGNED NOT NULL,
             tipo ENUM(
                    'credito',
                    'debito',
@@ -2678,13 +2678,13 @@ def ajustar_pagamento_pix_admin(id_pagamento_pix):
             
             cursor.execute('''
                 INSERT INTO movimentacoes_financeiras
-                    (id_pagamento_pix, id_motorista, tipo, origem,
-                        status, valor, impacto_saldo, descricao)
-                        VALUES
-                        (%s, %s, 'ajuste', 'manual', 'confirmada',
-                        %s, %s, %s)''',
-                        (id_pagamento_pix, viagem[0], dados['valor'],
-                        dados['impacto_saldo'], dados['descricao']))
+                    (id_motorista, id_pagamento_pix, tipo, origem,
+                    status, valor, impacto_saldo, descricao)
+                    VALUES
+                    (%s, %s, 'ajuste', 'manual', 'confirmada',
+                     %s, %s, %s)''',
+                    (viagem[0], id_pagamento_pix, dados['valor'],
+                    dados['impacto_saldo'], dados['descricao']))
             
             logger.info(
                 "EVENT=PIX_ADJUSTMENT pagamento=%s valor=%s impacto_saldo=%s",
@@ -2841,13 +2841,13 @@ def criar_pagamento_pix_admin():
 
             cursor.execute('''
             INSERT INTO movimentacoes_financeiras
-                (id_pagamento_pix, id_motorista, tipo, origem, status, valor,
-                    impacto_saldo, descricao, tipo_referencia,
-                    liquidado_em, data_vencimento) 
-                    VALUES 
+                (id_motorista, id_pagamento_pix, tipo, origem, status, valor,
+                impacto_saldo, descricao, tipo_referencia,
+                liquidado_em, data_vencimento) 
+                VALUES 
                 (%s, %s, 'credito', 'pix', 'pendente', %s, 'bloqueado',
                 'Pagamento de viagem via PIX', 'viagem', NULL, %s)''',
-                (id_pagamento_pix, id_motorista, total, vencimento))
+                (id_motorista, id_pagamento_pix, total, vencimento))
 
             logger.info('Pagamento PIX criado id=%s.', id_pagamento_pix)
             return jsonify({
