@@ -2785,10 +2785,10 @@ def criar_pagamento_pix_admin():
             
             nome_recebedor, chave_pix, status = chave_pix_moto
 
-            if status == 'removida':
+            if status == 'inativa':
                 logger.warning(
-                    'Chave PIX de motorista id=%s foi removida.', id_motorista)
-                return jsonify({'erro': 'Chave PIX de motorista foi removida!'}), 409
+                    'Chave PIX de motorista id=%s esta inativa.', id_motorista)
+                return jsonify({'erro': 'Chave PIX de motorista esta inativa!'}), 409
             
             idempotency_key = (request.headers.get('Idempotency-Key'))
             if not idempotency_key:
