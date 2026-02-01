@@ -3006,6 +3006,7 @@ def main():
                         daemon=True).start()
 
     input('APIs rodando. Pressione ENTER para sair.\n')
-    
+
 if __name__ == '__main__':
     main()
+ 
