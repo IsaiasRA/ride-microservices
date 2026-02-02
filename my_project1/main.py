@@ -3036,7 +3036,7 @@ def confirmar_pagamento_pix_admin(id_pagamento_pix):
     except Exception:
         logger.error('Erro inesperado ao confirmar pagamento PIX.', exc_info=True)
         return jsonify({'erro': 'Erro inesperado ao confirmar pagamento PIX!'}), 500
-    
+
 
 @app4.route('/admin/pagamentos/pix/<int:id_pagamento_pix>/expirar', methods=['PATCH'])
 @limiter.limit('100 per hour')
@@ -3086,7 +3086,7 @@ def expirar_pagamento_pix_admin(id_pagamento_pix):
     except Exception:
         logger.error('Erro inesperado ao expirar pagamento PIX.', exc_info=True)
         return jsonify({'erro': 'Erro inesperado ao expirar pagamento PIX!'}), 500
-    
+
 
 register_erro_handlers(app4)
 
