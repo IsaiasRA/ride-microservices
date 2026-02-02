@@ -600,10 +600,14 @@ with conexao() as cursor:
                     'boleto') NOT NULL,
             origem ENUM('passageiro', 'admin', 'sistema') NOT NULL,
             id_referencia BIGINT UNSIGNED NOT NULL,
-            status ENUM('pendente', 'confirmado', 'cancelado',
+            tipo_referencia ENUM('pix', 'boleto', 'cartao') NOT NULL,
+            status ENUM('pendente', processando, 'confirmado', 'cancelado',
                 'expirado', 'falhou') DEFAULT 'pendente',
             valor DECIMAL(14, 2) NOT NULL CHECK(valor > 0),
-            criado_em TIMESTAMP NOT NULL DEFAULT CURRENT_TIMESTAMP
+            criado_por VARCHAR(50) NULL,
+            criado_em TIMESTAMP NOT NULL DEFAULT CURRENT_TIMESTAMP,
+
+            UNIQUE KEY uk_pagamentos_ref (tipo_referencia, id_referencia)
         ) ENGINE = InnoDB DEFAULT CHARSET = utf8mb4 COLLATE = utf8mb4_unicode_ci''')
     
     cursor.execute(
@@ -631,8 +635,8 @@ with conexao() as cursor:
                    'estorno',
                    'ajuste'
                    ) NOT NULL,
-            status ENUM('pendente', 'confirmada', 'expirada', 'cancelada')
-                   NOT NULL DEFAULT 'pendente',
+            status ENUM('pendente', 'processando', 'confirmada', 'expirada',
+                'cancelada') NOT NULL DEFAULT 'pendente',
             natureza ENUM('entrada', 'saida') NOT NULL,
             valor DECIMAL(14, 2) NOT NULL CHECK(valor > 0),
             saldo_anterior DECIMAL(14, 2) NOT NULL
@@ -657,8 +661,8 @@ with conexao() as cursor:
                    
             CONSTRAINT chk_mov_saldo
                 CHECK((
-                   saldo_anterior < saldo_apos)
-                )
+                   natureza = 'entrada' AND saldo_apos >= saldo_anterior)
+                   OR natureza = 'saida' AND saldo_apos <= saldo_anterior),
             
             CONSTRAINT chk_mov_status_liquidacao
                 CHECK((status = 'confirmada' AND liquidado_em IS NOT NULL)
@@ -701,7 +705,36 @@ with conexao() as cursor:
     if not cursor.fetchone():
         cursor.execute(
             'CREATE INDEX idx_mov_pagamento_status_vencimento' \
-            ' ON movimentacoes_financeiras(id_pagamento, status, data_vencimento)')
+            ' ON movimentacoes_financeiras(id_pagamento, tipo, status, data_vencimento)')
+
+    cursor.execute('''
+        CREATE TABLE IF NOT EXISTS saldos_motoristas (
+            id_motorista INT UNSIGNED NOT NULL PRIMARY KEY,
+            saldo_disponivel DECIMAL(14, 2) NOT NULL DEFAULT 0.00
+                CHECK(saldo_disponivel >= 0),
+            saldo_bloqueado DECIMAL(14, 2) NOT NULL DEFAULT 0.00
+                CHECK(saldo_bloqueado >= 0),
+            criado_em TIMESTAMP NOT NULL DEFAULT CURRENT_TIMESTAMP,
+            atualizado_em TIMESTAMP NOT NULL DEFAULT CURRENT_TIMESTAMP
+                ON UPDATE CURRENT_TIMESTAMP,
+
+            CONSTRAINT fk_saldos_motorista
+                FOREIGN KEY (id_motorista)
+                REFERENCES motoristas(id)
+                ON DELETE RESTRICT ON UPDATE RESTRICT
+        ) ENGINE = InnoDB DEFAULT CHARSET = utf8mb4 COLLATE = utf8mb4_unicode_ci;''')
+    
+    cursor.execute(
+        "SHOW INDEX FROM saldos_motoristas WHERE Key_name = 'idx_saldo_disponivel'")
+    if not cursor.fetchone():
+        cursor.execute(
+            'CREATE INDEX idx_saldo_disponivel ON saldos_motoristas(saldo_disponivel)')
+        
+    cursor.execute(
+        "SHOW INDEX FROM saldos_motoristas WHERE Key_name = 'idx_saldo_bloqueado'")
+    if not cursor.fetchone():
+        cursor.execute(
+            'CREATE INDEX idx_saldo_bloqueado ON saldos_motoristas(saldo_bloqueado)')
         
 
     cursor.execute('''
@@ -1571,11 +1604,17 @@ def adicionar_motorista_admin():
                             dados['categoria_cnh'], dados['placa'],
                             dados['modelo_carro'], dados['ano_carro']))
 
-            novo_id = cursor.lastrowid
+            id_motorista = cursor.lastrowid
+
+            cursor.execute('''
+                INSERT INTO saldos_motoristas
+                    (id_motorista, saldo_disponivel, saldo_bloqueado)
+                    VALUES (%s, 0, 0)''', (id_motorista,))
+
             logger.info(
-                'Motorista id=%s adicionado com sucesso.', novo_id)
+                'Motorista id=%s adicionado com sucesso.', id_motorista)
             return jsonify({'mensagem': 'Motorista adicionado!',
-                            'id': novo_id}), 201
+                            'id': id_motorista}), 201
 
     except Exception:
         logger.error(
@@ -2541,7 +2580,7 @@ def buscar_pagamento_pix_passageiro(id_passageiro, id_pagamento_pix):
 
 @app4.route('/admin/pagamentos/pix', methods=['GET'])
 @limiter.limit('100 per hour')
-@rota_protegida('passageiro', 'admin')
+@rota_protegida('admin')
 def listar_pagamentos_pix_admin():
     try:
         logger.info('Listando pagamentos PIX...')
@@ -2598,7 +2637,7 @@ def listar_pagamentos_pix_admin():
 
 @app4.route('/admin/pagamentos/pix/<int:id_pagamento_pix>', methods=['GET'])
 @limiter.limit('100 per hour')
-@rota_protegida('passageiro', 'admin')
+@rota_protegida('admin')
 def buscar_pagamento_pix_admin(id_pagamento_pix):
     try:
         logger.info('Buscando pagamento PIX id=%s...', id_pagamento_pix)
@@ -2705,14 +2744,15 @@ def ajustar_pagamento_pix_admin(id_pagamento_pix):
                     {'erro': 'Ajuste permitido apenas para PIX confirmado.'}), 409
 
             cursor.execute(
-                "SELECT id, metodo, status FROM pagamentos WHERE id_referencia = %s", 
+                "SELECT id, metodo status FROM pagamentos" \
+                "   WHERE id_referencia = %s", 
                 (id_pagamento_pix,))
             
             pagamento = cursor.fetchone()
 
             if not pagamento:
-                logger.warning('Pagamento id=%s não encontrado.', id_pagamento_pix)
-                return jsonify({'erro': 'Pagamento não encontrado!'}), 404
+                logger.warning('Pagamento PIX id=%s não encontrado.', id_pagamento_pix)
+                return jsonify({'erro': 'Pagamento PIX não encontrado!'}), 404
             
             id_pagamento, metodo, status_pagamento = pagamento
 
@@ -2723,6 +2763,24 @@ def ajustar_pagamento_pix_admin(id_pagamento_pix):
             if status_pagamento != 'confirmado':
                 logger.warning(
                     'Pagamento PIX id=%s não confirmado não pode ser ajustado.', 
+                    id_pagamento_pix)
+                return jsonify(
+                    {'erro': 'Pagamento PIX não confirmado não pode ser ajustado!'}), 409
+            
+            cursor.execute(
+                "SELECT status FROM movimentacoes_financeiras" \
+                "   WHERE id_pagamento = %s", (id_pagamento,))
+            
+            status_mov = cursor.fetchone()
+
+            if not status_mov:
+                logger.warning(
+                    'Pagamento PIX id=%s não encontrado.', id_pagamento_pix)
+                return jsonify({'erro': 'Pagamento PIX não encontrado!'}), 404
+            
+            if status_mov[0] != 'confirmada':
+                logger.warning(
+                    'Pagamento PIX id=%s não confirmado não pode ser ajustado.',
                     id_pagamento_pix)
                 return jsonify(
                     {'erro': 'Pagamento PIX não confirmado não pode ser ajustado!'}), 409
@@ -2738,14 +2796,35 @@ def ajustar_pagamento_pix_admin(id_pagamento_pix):
                     'Pagamento PIX id=%s já foi ajustado.', id_pagamento_pix)
                 return jsonify({'erro': 'Pagamento PIX já foi ajustado!'}), 409
             
+            idempotency_key = request.headers.get('Idempotency-Key')
+            if not idempotency_key:
+                logger.warning('Idempotency-Key ausente ao fazer ajuste.')
+                return jsonify(
+                    {'erro': 'Idempotency-Key ausente. Gere UUID e envie no header!'}), 400
+            
+            try:
+                uuid.UUID(idempotency_key)
+            except ValueError as erro:
+                logger.warning('Idempotency-Key inválida: %s', erro)
+                return jsonify(
+                    {'erro': 'Idempotency-Key inválida. Use o formato UUID V4'}), 400
+            
+            cursor.execute(
+                "SELECT id FROM movimentacoes_financeiras WHERE idempotency_key = %s",
+                (idempotency_key,))
+            
+            if cursor.fetchone():
+                logger.warning('Idempotency-Key existente: %s', idempotency_key)
+                return jsonify({'erro': 'Idempotency-Key enviada já existe!'}), 409
+            
             cursor.execute('''
                 INSERT INTO movimentacoes_financeiras
-                    (id_motorista, id_pagamento, tipo,
-                    status, valor, impacto_saldo, descricao)
+                    (id_motorista, id_pagamento, idempotency_key, tipo,
+                    status, natureza, valor, impacto_saldo, descricao)
                     VALUES
-                    (%s, %s, 'ajuste', 'confirmada',
+                    (%s, %s, %s, 'ajuste', 'confirmada', 'entrada',
                      %s, %s, %s)''',
-                    (id_motorista, id_pagamento, dados['valor'],
+                    (id_motorista, id_pagamento, idempotency_key, dados['valor'],
                     dados['impacto_saldo'], dados['descricao']))
             
             cursor.execute('''
@@ -2840,7 +2919,7 @@ def criar_pagamento_pix_admin():
             cursor.execute(
                 "SELECT nome_recebedor, chave_pix, status" \
                 "   FROM chave_pix_motorista" \
-                "   WHERE id_motorista = %s", 
+                "   WHERE id_motorista = %s FOR UPDATE", 
                 (id_motorista,))
             
             chave_pix_moto = cursor.fetchone()
@@ -2916,10 +2995,10 @@ def criar_pagamento_pix_admin():
             cursor.execute('''
             INSERT INTO movimentacoes_financeiras
                 (id_motorista, id_pagamento, idempotency_key, tipo,
-                status, natureza, valor, saldo_apos, impacto_saldo,
+                status, natureza, valor, saldo_anterior, saldo_apos, impacto_saldo,
                 descricao, tipo_referencia, liquidado_em, data_vencimento) 
                 VALUES
-                (%s, %s, %s, 'credito', 'pendente', 'entrada', %s, 0,
+                (%s, %s, %s, 'credito', 'pendente', 'entrada', %s, 0, 0,
                 'bloqueado', 'Pagamento de viagem via PIX', 'viagem', NULL, %s)''',
                 (id_motorista, id_pagamento, idempotency_key, total, vencimento))
 
@@ -2947,7 +3026,7 @@ def confirmar_pagamento_pix_admin(id_pagamento_pix):
 
         with conexao() as cursor:
             cursor.execute('''
-                SELECT p.status, p.id_viagem, v.status, v.total
+                SELECT v.id_motorista, v.status, v.total, p.status, p.id_viagem
                     FROM pagamentos_pix p INNER JOIN viagens v
                     ON v.id = p.id_viagem WHERE p.id = %s FOR UPDATE''',
                     (id_pagamento_pix,))
@@ -2958,12 +3037,16 @@ def confirmar_pagamento_pix_admin(id_pagamento_pix):
                 logger.warning('Pagamento PIX id=%s não encontrado.', id_pagamento_pix)
                 return jsonify({'erro': 'Pagamento PIX não encontrado!'}), 404
             
-            status_pagamento_pix, id_viagem, status_viagem, total = pagamento
+            id_motorista, status_viagem, total, status_pagamento_pix, id_viagem = pagamento
             
             if status_pagamento_pix != 'pendente':
                 logger.warning(
-                    'Pagamento PIX id=%s não está pendente.', id_pagamento_pix)
-                return jsonify({'erro': 'Pagamento PIX não está pendente!'}), 409
+                    'Tentativa de confirmar pagamento PIX não pendente' \
+                    ' | id_pagamento_pix=%s | status_atual=%s',
+                      id_pagamento_pix, status_mov)
+                return jsonify(
+                    {'erro': 'Apenas pagamentos PIX pendentes podem ser confirmados!'}
+                    ), 409
             
             if status_viagem != 'aguardando_pagamento':
                 logger.warning(
@@ -2971,7 +3054,8 @@ def confirmar_pagamento_pix_admin(id_pagamento_pix):
                 return jsonify({'erro': 'Viagem não está aguardando pagamento!'}), 409
             
             cursor.execute(
-                "SELECT id, metodo, status FROM pagamentos WHERE id_referencia = %s", 
+                "SELECT id, metodo, status FROM pagamentos" \
+                " WHERE id_referencia = %s FOR UPDATE", 
                 (id_pagamento_pix,))
             
             pagamento = cursor.fetchone()
@@ -2990,19 +3074,40 @@ def confirmar_pagamento_pix_admin(id_pagamento_pix):
             
             if status_pagamento != 'pendente':
                 logger.warning(
-                    'Pagamento PIX id=%s não está pendente.', id_pagamento_pix)
-                return jsonify({'erro': 'Pagamento PIX não está pendente!'}), 409
+                    'Tentativa de confirmar pagamento não pendente' \
+                    ' | id_pagamento_pix=%s | status_atual=%s',
+                      id_pagamento_pix, status_pagamento)
+                return jsonify(
+                    {'erro': 'Apenas pagamentos PIX pendentes podem ser confirmados!'}), 409
             
             cursor.execute(
-                "SELECT id FROM movimentacoes_financeiras" \
-                "   WHERE id_pagamento = %s" \
-                "   AND status = 'confirmada' FOR UPDATE",
+                "SELECT status FROM movimentacoes_financeiras" \
+                "   WHERE id_pagamento = %s FOR UPDATE",
                     (id_pagamento,))
             
-            if cursor.fetchone():
+            status_mov = cursor.fetchone()
+
+            if not status_mov:
                 logger.warning(
-                    'Pagamento PIX id=%s já foi confirmado.', id_pagamento_pix)
-                return jsonify({'erro': 'Pagamento PIX já foi confirmado!'}), 409
+                    'Pagamento PIX id=%s não encontrado.', id_pagamento_pix)
+                return jsonify({'erro': 'Pagamento PIX não encontrado!'}), 404
+            
+            if status_mov[0] != 'pendente':
+                logger.warning(
+                    'Tentativa de confirmar pagamento PIX não pendente' \
+                    ' | id_pagamento_pix=%s | status_atual=%s', 
+                        (id_pagamento_pix, status_mov[0]))
+                return jsonify(
+                    {'erro': 'Apenas pagamentos PIX pendentes podem ser confirmados.'}
+                    ), 409
+            
+            cursor.execute(
+                "SELECT saldo_disponivel FROM saldos_motoristas" \
+                "   WHERE id_motorista = %s FOR UPDATE",
+                    (id_motorista,))
+            
+            saldo_anterior = cursor.fetchone()[0]
+            saldo_apos = saldo_anterior + total
             
             cursor.execute(
                 "UPDATE pagamentos_pix SET status = 'confirmado'," \
@@ -3012,17 +3117,21 @@ def confirmar_pagamento_pix_admin(id_pagamento_pix):
             
             cursor.execute(
                 "UPDATE movimentacoes_financeiras SET status = 'confirmada'," \
-                "   impacto_saldo = 'disponivel', liquidado_em = NOW(), " \
-                "   saldo_anterior = saldo_apos - %s, saldo_apos = saldo_apos + %s" \
+                "   impacto_saldo = 'disponivel', liquidado_em = NOW()," \
+                "   saldo_anterior = %s, saldo_apos = %s " \
                 "   WHERE id_pagamento = %s AND status = 'pendente'" \
                 "   AND data_vencimento >= NOW()",
-                    (total, total, id_pagamento))
+                    (saldo_anterior, saldo_apos, id_pagamento,))
             
             cursor.execute(
                 "UPDATE pagamentos SET status = 'confirmado'" \
                 "   WHERE id_referencia = %s AND status = 'pendente'",
                    (id_pagamento_pix,))
             
+            cursor.execute(
+                "UPDATE saldos_motoristas SET saldo_disponivel = saldo_disponivel + %s " \
+                "   WHERE id_motorista = %s", (total, id_motorista))
+
             cursor.execute(
                 "UPDATE viagens SET status = 'finalizada'" \
                 "   WHERE id = %s AND status = 'aguardando_pagamento'",
@@ -3048,27 +3157,67 @@ def expirar_pagamento_pix_admin(id_pagamento_pix):
         
         with conexao() as cursor:
             cursor.execute(
-            "SELECT v.id_motorista, p.status FROM viagens v" \
-            "   INNER JOIN pagamentos_pix p ON v.id = p.id_viagem" \
-            "   WHERE p.id = %s", (id_pagamento_pix,))
+            "SELECT status FROM pagamentos_pix" \
+            "   WHERE id = %s FOR UPDATE",
+                (id_pagamento_pix,))
             
-            pagamento_pix = cursor.fetchone()
+            status_pagamento_pix = cursor.fetchone()
 
-            if not pagamento_pix:
+            if not status_pagamento_pix:
+                logger.warning(
+                    'Pagamento PIX id=%s não encontrado.', id_pagamento_pix)
+                return jsonify({'erro': 'Pagamento PIX não encontrado!'}), 404
+
+            if status_pagamento_pix[0] != 'pendente':
+                logger.warning(
+                    'Tentativa de expirar pagamento não pendente' \
+                    ' | id_pagamento_pix=%s | status_atual=%s.', 
+                    id_pagamento_pix, status_pagamento_pix[0])
+                return jsonify(
+                    {'erro': 'Apenas pagamentos com status PENDENTE podem ser expirados!'}
+                    ), 409
+            
+            cursor.execute(
+                "SELECT id, metodo, status FROM pagamentos" \
+                "   WHERE id_referencia = %s FOR UPDATE", (id_pagamento_pix,))
+            
+            pagamento = cursor.fetchone()
+
+            if not pagamento:
                 logger.warning(
                     'Pagamento PIX id=%s não encontrado.', id_pagamento_pix)
                 return jsonify({'erro': 'Pagamento PIX não encontrado!'}), 404
             
-            id_motorista, status_pagamento_pix = pagamento_pix
+            id_pagamento, metodo, status_pagamento = pagamento
 
-            if status_pagamento_pix != 'pendente':
+            if metodo != 'pix':
+                logger.warning('Pagamento id=%s não é de PIX.', id_pagamento_pix)
+                return jsonify({'erro': 'Pagamento não é de PIX!'}), 409
+            
+            if status_pagamento != 'pendente':
                 logger.warning(
                     'Tentativa de expirar pagamento não pendente' \
-                    ' | id_pagamento_pix=%s | status_atual=%s.', 
-                    id_pagamento_pix, status_pagamento_pix)
+                    ' | id_pagamento_pix=%s | status_atual=%s', 
+                    id_pagamento_pix, status_pagamento)
                 return jsonify(
-                    {'erro': 'Apenas pagamentos com status PENDENTE podem ser expirados!'}
-                    ), 409
+                    {'erro': 'Pagamento PIX não está pendente para expirar!'}), 409
+            
+            cursor.execute(
+                "SELECT status FROM movimentacoes_financeiras" \
+                "   WHERE id_pagamento = %s FOR UPDATE", (id_pagamento,))
+            
+            status_mov = cursor.fetchone()
+
+            if not status_mov:
+                logger.warning(
+                    'Pagamento PIX id=%s não encontrado.', id_pagamento)
+                return jsonify({'erro': 'Pagamento PIX não encontrado!'}), 404
+            
+            if status_mov[0] != 'pendente':
+                logger.warning(
+                    'Tentativa de expirar pagamento não pendente' \
+                    ' | id_pagamento_pix=%s | status_atual=%s', 
+                    (id_pagamento_pix, status_mov))
 
             cursor.execute(
                 "UPDATE pagamentos_pix SET status = 'expirado'," \
@@ -3076,9 +3225,14 @@ def expirar_pagamento_pix_admin(id_pagamento_pix):
                     (id_pagamento_pix,))
             
             cursor.execute(
+                "UPDATE pagamentos SET status = 'expirado'" \
+                "   WHERE id_referencia = %s AND status = 'pendente'", 
+                    (id_pagamento_pix,))
+            
+            cursor.execute(
                 "UPDATE movimentacoes_financeiras SET status = 'expirada'" \
-                "   WHERE id_motorista = %s AND status = 'pendente'",
-                    (id_motorista,))
+                "   WHERE id_pagamento = %s AND status = 'pendente'",
+                    (id_pagamento,))
         
             logger.info('Pagamento PIX id=%s expirado com sucesso.', id_pagamento_pix)
             return '', 204
