@@ -207,16 +207,20 @@ with conexao() as cursor:
         ) ENGINE = InnoDB DEFAULT CHARSET = utf8mb4 COLLATE = utf8mb4_unicode_ci;''')
     
     cursor.execute(
-        "SHOW INDEX FROM saldos_motoristas WHERE Key_name = 'idx_saldo_disponivel'")
+        "SHOW INDEX FROM saldos_motoristas" \
+        " WHERE Key_name = 'idx_motorista_saldo_disponivel'")
     if not cursor.fetchone():
         cursor.execute(
-            'CREATE INDEX idx_saldo_disponivel ON saldos_motoristas(saldo_disponivel)')
+            'CREATE INDEX idx_motorista_saldo_disponivel' \
+            ' ON saldos_motoristas(id_motorista, saldo_disponivel)')
         
     cursor.execute(
-        "SHOW INDEX FROM saldos_motoristas WHERE Key_name = 'idx_saldo_bloqueado'")
+        "SHOW INDEX FROM saldos_motoristas" \
+        " WHERE Key_name = 'idx_motorista_saldo_bloqueado'")
     if not cursor.fetchone():
         cursor.execute(
-            'CREATE INDEX idx_saldo_bloqueado ON saldos_motoristas(saldo_bloqueado)')
+            'CREATE INDEX idx_motorista_saldo_bloqueado' \
+            ' ON saldos_motoristas(id_motorista, saldo_bloqueado)')
 
 
     cursor.execute('''
@@ -299,10 +303,22 @@ with conexao() as cursor:
             metodo ENUM('pix', 'credito', 'debito',
                     'boleto') NOT NULL,
             moeda CHAR(3) NOT NULL DEFAULT 'BRL',
+            valor DECIMAL(14, 2) NOT NULL CHECK(valor > 0),
             origem ENUM('passageiro', 'admin', 'sistema') NOT NULL,
             criado_por VARCHAR(50) NULL,
-            criado_em TIMESTAMP NOT NULL DEFAULT CURRENT_TIMESTAMP
+            criado_em TIMESTAMP NOT NULL DEFAULT CURRENT_TIMESTAMP,
+                   
+            CONSTRAINT fk_pix_passageiro
+                FOREIGN KEY (id_passageiro)
+                REFERENCES passageiros(id)
+                ON DELETE RESTRICT ON UPDATE CASCADE
         ) ENGINE = InnoDB DEFAULT CHARSET = utf8mb4 COLLATE = utf8mb4_unicode_ci''')
+    
+    cursor.execute(
+        "SHOW INDEX FROM pagamentos WHERE Key_name = 'idx_pagamentos_passageiro'")
+    if not cursor.fetchone():
+        cursor.execute(
+            'CREATE INDEX idx_pagamentos_passageiro ON pagamentos(id_passageiro, metodo)')
 
     cursor.execute(
         "SHOW INDEX FROM pagamentos WHERE Key_name = 'idx_pagamentos_data'")
@@ -315,12 +331,10 @@ with conexao() as cursor:
         CREATE TABLE IF NOT EXISTS pagamentos_pix (
             id BIGINT UNSIGNED AUTO_INCREMENT PRIMARY KEY,
             id_viagem INT UNSIGNED NOT NULL,
-            id_passageiro INT UNSIGNED NOT NULL,
             id_pagamento BIGINT UNSIGNED NOT NULL,
             txid VARCHAR(35) NOT NULL,
             idempotency_key VARCHAR(64) NOT NULL,
             qr_code_payload TEXT NOT NULL,
-            valor DECIMAL(14, 2) NOT NULL CHECK(valor > 0),
             status ENUM('pendente', 'processando', 'confirmado',
                 'expirado', 'cancelado') NOT NULL DEFAULT 'pendente',
             liquidado_em DATETIME NULL,
@@ -333,11 +347,6 @@ with conexao() as cursor:
             CONSTRAINT fk_pix_viagem
                 FOREIGN KEY (id_viagem)
                 REFERENCES viagens(id)
-                ON DELETE RESTRICT ON UPDATE CASCADE,
-            
-            CONSTRAINT fk_pix_passageiro
-                FOREIGN KEY (id_passageiro)
-                REFERENCES passageiros(id)
                 ON DELETE RESTRICT ON UPDATE CASCADE,
                 
             CONSTRAINT fk_pix_pagamento
@@ -368,13 +377,6 @@ with conexao() as cursor:
     if not cursor.fetchone():
         cursor.execute(
             'CREATE INDEX idx_pix_viagem_status ON pagamentos_pix(id_viagem, status)')
-    
-    cursor.execute(
-        "SHOW INDEX FROM pagamentos_pix WHERE Key_name = 'idx_pix_passa_status_data'")
-    if not cursor.fetchone():
-        cursor.execute(
-            'CREATE INDEX idx_pix_passa_status_data ON' \
-            ' pagamentos_pix(id_passageiro, status, criado_em DESC)')
 
     
     cursor.execute('''
@@ -405,68 +407,7 @@ with conexao() as cursor:
     cursor.execute("SHOW INDEX FROM chave_pix_motorista WHERE Key_name = 'idx_chave_data'")
     if not cursor.fetchone():
         cursor.execute('CREATE INDEX idx_chave_data ON chave_pix_motorista(criado_em DESC)')
-
-
-    cursor.execute('''
-        CREATE TABLE IF NOT EXISTS pagamentos_debito (
-            id BIGINT UNSIGNED AUTO_INCREMENT PRIMARY KEY,
-            id_viagem INT UNSIGNED NOT NULL,
-            id_passageiro INT UNSIGNED NOT NULL,
-            id_pagamento BIGINT UNSIGNED NOT NULL,
-            autorizacao VARCHAR(64) NOT NULL,
-            idempotency_key VARCHAR(64) NOT NULL,
-            valor DECIMAL(14, 2) NOT NULL CHECK(valor > 0),
-            status ENUM('pendente', 'aprovado', 'negado', 'estornado')
-                NOT NULL DEFAULT 'pendente',
-            liquidado_em DATETIME NULL,
-            criado_em TIMESTAMP NOT NULL DEFAULT CURRENT_TIMESTAMP,
-            atualizado_em TIMESTAMP NOT NULL DEFAULT CURRENT_TIMESTAMP
-                ON UPDATE CURRENT_TIMESTAMP,
-            
-            CONSTRAINT fk_debito_passageiro
-                FOREIGN KEY (id_passageiro)
-                REFERENCES passageiros(id)
-                ON DELETE RESTRICT ON UPDATE CASCADE,
-                
-            CONSTRAINT fk_debito_viagem
-                FOREIGN KEY (id_viagem)
-                REFERENCES viagens(id)
-                ON DELETE RESTRICT ON UPDATE CASCADE,
-            
-            CONSTRAINT fk_debito_pagamento
-                FOREIGN KEY (id_pagamento)
-                REFERENCES pagamentos(id)
-                ON DELETE RESTRICT ON UPDATE CASCADE,
-            
-            CONSTRAINT chk_debito_status_liquidado
-                CHECK((
-                   status = 'aprovado' AND liquidado_em IS NOT NULL)
-                   OR status <> 'aprovado'),
-            
-            UNIQUE KEY uk_debito_autorizacao (autorizacao),
-            UNIQUE KEY uk_debito_idempotency_key (idempotency_key),
-            UNIQUE KEY uk_debito_pagamento (id_pagamento)
-        ) ENGINE = InnoDB DEFAULT CHARSET = utf8mb4 COLLATE = utf8mb4_unicode_ci;
-    ''')
-
-    cursor.execute(
-        "SHOW INDEX FROM pagamentos_debito WHERE Key_name = 'idx_debito_data'")
-    if not cursor.fetchone():
-        cursor.execute('CREATE INDEX idx_debito_data ON pagamentos_debito(criado_em DESC)')
-
-    cursor.execute(
-        "SHOW INDEX FROM pagamentos_debito WHERE Key_name = 'idx_debito_viagem_status'")
-    if not cursor.fetchone():
-        cursor.execute(
-            "CREATE INDEX idx_debito_viagem_status ON pagamentos_debito(id_viagem, status)")
     
-    cursor.execute(
-        "SHOW INDEX FROM pagamentos_debito WHERE Key_name = 'idx_debito_passa_status_data'")
-    if not cursor.fetchone():
-        cursor.execute(
-            'CREATE INDEX idx_debito_passa_status_data' \
-            ' ON pagamentos_debito(id_passageiro, status, criado_em DESC)')
-        
 
     cursor.execute('''
         CREATE TABLE IF NOT EXISTS credito_passageiro (
@@ -501,7 +442,6 @@ with conexao() as cursor:
         CREATE TABLE IF NOT EXISTS parcelas_credito (
             id BIGINT UNSIGNED AUTO_INCREMENT PRIMARY KEY,
             id_viagem INT UNSIGNED NOT NULL,
-            id_credito_passageiro INT UNSIGNED NOT NULL,
             maximo_parcelas TINYINT UNSIGNED NOT NULL DEFAULT 12
                 CHECK(maximo_parcelas = 12),
             numero_parcela TINYINT UNSIGNED NOT NULL,
@@ -514,11 +454,6 @@ with conexao() as cursor:
             CONSTRAINT fk_parcela_credito_viagem
                 FOREIGN KEY (id_viagem)
                 REFERENCES viagens(id)
-                ON DELETE RESTRICT ON UPDATE CASCADE,
-
-            CONSTRAINT fk_parcela_credito_passageiro
-                FOREIGN KEY (id_credito_passageiro)
-                REFERENCES credito_passageiro(id)
                 ON DELETE RESTRICT ON UPDATE CASCADE,
                                
             CONSTRAINT chk_parcela_credito_numero
@@ -533,25 +468,15 @@ with conexao() as cursor:
         ) ENGINE = InnoDB DEFAULT CHARSET = utf8mb4 COLLATE = utf8mb4_unicode_ci;
     ''')
 
-    cursor.execute(
-        "SHOW INDEX FROM parcelas_credito" \
-        " WHERE Key_name = 'idx_parcela_credito_viagem_status'")
-    if not cursor.fetchone():
-        cursor.execute(
-            'CREATE INDEX idx_parcela_credito_viagem_status' \
-            ' ON parcelas_credito(id_viagem, status)')
-
 
     cursor.execute('''
         CREATE TABLE IF NOT EXISTS faturas_credito (
             id BIGINT UNSIGNED AUTO_INCREMENT PRIMARY KEY,
-            id_passageiro INT UNSIGNED NOT NULL,
-            id_pagamento BIGINT UNSIGNED NOT NULL,
             id_credito_passageiro INT UNSIGNED NOT NULL,
             id_parcela_credito BIGINT UNSIGNED NOT NULL,
+            id_pagamento BIGINT UNSIGNED NOT NULL,
             vencimento DATE NOT NULL,
             vencido_em DATE NULL,
-            valor_fatura DECIMAL(14, 2) NOT NULL CHECK(valor_fatura > 0),
             status ENUM('aberta', 'paga', 'fechada', 'atrasada', 'cancelada')
                     NOT NULL DEFAULT 'aberta',
             pago_em DATETIME NULL,
@@ -559,17 +484,7 @@ with conexao() as cursor:
             atualizado_em TIMESTAMP NOT NULL DEFAULT CURRENT_TIMESTAMP
                 ON UPDATE CURRENT_TIMESTAMP,
             
-            CONSTRAINT fk_fatura_passageiro
-                FOREIGN KEY (id_passageiro)
-                REFERENCES passageiros(id)
-                ON DELETE RESTRICT ON UPDATE CASCADE,
-                   
-            CONSTRAINT fk_fatura_pagamento
-                FOREIGN KEY (id_pagamento)
-                REFERENCES pagamentos(id)
-                ON DELETE RESTRICT ON UPDATE CASCADE,
-            
-            CONSTRAINT fk_fatura_credito_passageiro
+            CONSTRAINT fk_parcela_credito_passageiro
                 FOREIGN KEY (id_credito_passageiro)
                 REFERENCES credito_passageiro(id)
                 ON DELETE RESTRICT ON UPDATE CASCADE,
@@ -579,26 +494,74 @@ with conexao() as cursor:
                 REFERENCES parcelas_credito(id)
                 ON DELETE RESTRICT ON UPDATE CASCADE,
             
+            CONSTRAINT fk_fatura_pagamento
+                FOREIGN KEY (id_pagamento)
+                REFERENCES pagamentos(id)
+                ON DELETE RESTRICT ON UPDATE CASCADE,
+            
             CONSTRAINT chk_fatura_status_paga
                 CHECK(
                    (status = 'paga' AND pago_em IS NOT NULL)
                    OR status <> 'paga'),
 
-            UNIQUE KEY uk_fatura_parcela_credito (id_parcela_credito),
-            UNIQUE KEY uk_fatura_pagamento (id_pagamento)
+            UNIQUE KEY uk_fatura_parcela_status (id_parcela_credito, status),
+            UNIQUE KEY uk_fatura_credito_status (id_credito_passageiro, status),
+            UNIQUE KEY uk_fatura_pagamento_status (id_pagamento)
         ) ENGINE = InnoDB DEFAULT CHARSET = utf8mb4 COLLATE = utf8mb4_unicode_ci;
     ''')
 
-    cursor.execute("SHOW INDEX FROM faturas_credito WHERE Key_name = 'idx_fatura_data'")
-    if not cursor.fetchone():
-        cursor.execute('CREATE INDEX idx_fatura_data ON faturas_credito(criado_em DESC)')
-
     cursor.execute(
-        "SHOW INDEX FROM faturas_credito WHERE Key_name = 'idx_fatura_passa_status_data'")
+        "SHOW INDEX FROM faturas_credito WHERE Key_name = 'idx_fatura_data'")
     if not cursor.fetchone():
         cursor.execute(
-            'CREATE INDEX idx_fatura_passa_status_data' \
-            ' ON faturas_credito(id_passageiro, status, criado_em DESC)')
+            'CREATE INDEX idx_fatura_data ON faturas_credito(criado_em DESC)')
+        
+
+    cursor.execute('''
+        CREATE TABLE IF NOT EXISTS pagamentos_debito (
+            id BIGINT UNSIGNED AUTO_INCREMENT PRIMARY KEY,
+            id_viagem INT UNSIGNED NOT NULL,
+            id_pagamento BIGINT UNSIGNED NOT NULL,
+            autorizacao VARCHAR(64) NOT NULL,
+            idempotency_key VARCHAR(64) NOT NULL,
+            status ENUM('pendente', 'aprovado', 'negado', 'estornado')
+                NOT NULL DEFAULT 'pendente',
+            liquidado_em DATETIME NULL,
+            criado_em TIMESTAMP NOT NULL DEFAULT CURRENT_TIMESTAMP,
+            atualizado_em TIMESTAMP NOT NULL DEFAULT CURRENT_TIMESTAMP
+                ON UPDATE CURRENT_TIMESTAMP,
+                
+            CONSTRAINT fk_debito_viagem
+                FOREIGN KEY (id_viagem)
+                REFERENCES viagens(id)
+                ON DELETE RESTRICT ON UPDATE CASCADE,
+            
+            CONSTRAINT fk_debito_pagamento
+                FOREIGN KEY (id_pagamento)
+                REFERENCES pagamentos(id)
+                ON DELETE RESTRICT ON UPDATE CASCADE,
+            
+            CONSTRAINT chk_debito_status_liquidado
+                CHECK((
+                   status = 'aprovado' AND liquidado_em IS NOT NULL)
+                   OR status <> 'aprovado'),
+            
+            UNIQUE KEY uk_debito_autorizacao (autorizacao),
+            UNIQUE KEY uk_debito_idempotency_key (idempotency_key),
+            UNIQUE KEY uk_debito_pagamento (id_pagamento)
+        ) ENGINE = InnoDB DEFAULT CHARSET = utf8mb4 COLLATE = utf8mb4_unicode_ci;
+    ''')
+
+    cursor.execute(
+        "SHOW INDEX FROM pagamentos_debito WHERE Key_name = 'idx_debito_data'")
+    if not cursor.fetchone():
+        cursor.execute('CREATE INDEX idx_debito_data ON pagamentos_debito(criado_em DESC)')
+
+    cursor.execute(
+        "SHOW INDEX FROM pagamentos_debito WHERE Key_name = 'idx_debito_viagem_status'")
+    if not cursor.fetchone():
+        cursor.execute(
+            "CREATE INDEX idx_debito_viagem_status ON pagamentos_debito(id_viagem, status)")
         
 
     cursor.execute('''
@@ -640,13 +603,11 @@ with conexao() as cursor:
     cursor.execute('''
         CREATE TABLE IF NOT EXISTS pagamentos_boleto (
             id BIGINT UNSIGNED AUTO_INCREMENT PRIMARY KEY,
-            id_passageiro INT UNSIGNED NOT NULL,
             id_pagamento BIGINT UNSIGNED NOT NULL,
             id_parcela_boleto BIGINT UNSIGNED NOT NULL,
             id_juros_boleto INT UNSIGNED NULL,
             codigo_barras VARCHAR(100) NOT NULL,
             idempotency_key VARCHAR(64) NOT NULL,
-            valor DECIMAL(14, 2) NOT NULL CHECK(valor > 0),
             status ENUM(
                    'emitido',
                    'pago',
@@ -660,11 +621,6 @@ with conexao() as cursor:
             criado_em TIMESTAMP NOT NULL DEFAULT CURRENT_TIMESTAMP,
             atualizado_em TIMESTAMP NOT NULL DEFAULT CURRENT_TIMESTAMP
                 ON UPDATE CURRENT_TIMESTAMP,
-            
-            CONSTRAINT fk_boleto_passageiro
-                FOREIGN KEY (id_passageiro)
-                REFERENCES passageiros(id)
-                ON DELETE RESTRICT ON UPDATE CASCADE,
                    
             CONSTRAINT fk_boleto_pagamento
                 FOREIGN KEY (id_pagamento)
@@ -716,17 +672,17 @@ with conexao() as cursor:
             ' ON pagamentos_boleto(id_parcela_boleto, status)')
         
     cursor.execute(
-        "SHOW INDEX FROM pagamentos_boleto WHERE Key_name = 'idx_boleto_passa_status_data'")
+        "SHOW INDEX FROM pagamentos_boleto WHERE Key_name = 'idx_boleto_juros_status'")
     if not cursor.fetchone():
         cursor.execute(
-            'CREATE INDEX idx_boleto_passa_status_data' \
-            ' ON pagamentos_boleto(id_passageiro, status, criado_em DESC)')
-        
+            'CREATE INDEX idx_boleto_juros_status' \
+            ' ON pagamentos_boleto(id_juros_boleto, status)')
+    
+
     cursor.execute('''
         CREATE TABLE IF NOT EXISTS juros_boleto (
             id INT UNSIGNED AUTO_INCREMENT PRIMARY KEY,
             id_pagamento_boleto BIGINT UNSIGNED NOT NULL,
-            id_parcela_boleto BIGINT UNSIGNED NOT NULL,
             juros DECIMAL(5, 2) UNSIGNED NOT NULL
                 DEFAULT 10 CHECK(juros >= 0),
             valor_sem_juros DECIMAL(14, 2) NOT NULL CHECK(valor_sem_juros > 0),
@@ -740,11 +696,6 @@ with conexao() as cursor:
                 FOREIGN KEY (id_pagamento_boleto)
                 REFERENCES pagamentos_boleto(id)
                 ON DELETE RESTRICT ON UPDATE CASCADE,
-            
-            CONSTRAINT fk_juros_parcela_boleto
-                FOREIGN KEY (id_parcela_boleto)
-                REFERENCES parcelas_boleto(id)
-                ON DELETE RESTRICT ON UPDATE CASCADE,
 
             CONSTRAINT chk_juros_status
                 CHECK(
@@ -754,7 +705,7 @@ with conexao() as cursor:
             CONSTRAINT chk_juros_pago_status
                 CHECK((
                    status = 'pago' AND pago_em IS NOT NULL)
-                   OR status <> 'pago')
+                   OR status <> 'pago'),
 
             UNIQUE KEY uk_pagamento_boleto_juros (id_pagamento_boleto)
         ) ENGINE = InnoDB DEFAULT CHARSET = utf8mb4 COLLATE = utf8mb4_unicode_ci;''')
@@ -765,13 +716,6 @@ with conexao() as cursor:
         cursor.execute(
             'CREATE INDEX idx_juros_pagamento_boleto_status' \
             ' ON juros_boleto(id_pagamento_boleto, status)')
-    
-    cursor.execute(
-        "SHOW INDEX FROM juros_boleto WHERE Key_name = 'idx_juros_parcela_boleto_status'")
-    if not cursor.fetchone():
-        cursor.execute(
-            'CREATE INDEX idx_juros_parcela_boleto_status' \
-            ' ON juros_boleto(id_parcela_boleto, status)')
 
 
     cursor.execute('''
@@ -830,8 +774,7 @@ with conexao() as cursor:
                     OR natureza = 'saida' AND tipo IN ('debito', 'ajuste')
                 ),
             
-            UNIQUE KEY uk_mov_idempotency_key(idempotency_key),
-            UNIQUE KEY uk_mov_pagamento (id_pagamento)
+            UNIQUE KEY uk_mov_idempotency_key(idempotency_key)
         ) ENGINE = InnoDB DEFAULT CHARSET = utf8mb4 COLLATE = utf8mb4_unicode_ci;
     ''')
 
@@ -2763,8 +2706,8 @@ def ajustar_pagamento_pix_admin(id_pagamento_pix):
 
             cursor.execute(
                 "SELECT id, metodo FROM pagamentos" \
-                "   WHERE id_referencia = %s", 
-                (id_pagamento_pix,))
+                "   WHERE id_passageiro = %s", 
+                (id_passageiro,))
             
             pagamento = cursor.fetchone()
 
@@ -2988,11 +2931,11 @@ def criar_pagamento_pix_admin():
             
             cursor.execute('''
                 INSERT INTO pagamentos_pix
-                    (id_viagem, id_passageiro, txid, idempotency_key, valor,
+                    (id_viagem, txid, idempotency_key, valor,
                     qr_code_payload, status, liquidado_em, expirado_em, expira_em)
-                    VALUES (%s, %s, %s, %s, %s, %s, 'pendente', NULL, NULL, %s)''', 
-                    (dados['id_viagem'], id_passageiro, txid,
-                        idempotency_key, total, qr_code_payload, expira_em))
+                    VALUES (%s, %s, %s, %s, %s, 'pendente', NULL, NULL, %s)''', 
+                    (dados['id_viagem'], txid, idempotency_key,
+                    total, qr_code_payload, expira_em))
             
             id_pagamento_pix = cursor.lastrowid
 
@@ -3057,7 +3000,7 @@ def confirmar_pagamento_pix_admin(id_pagamento_pix):
                 logger.warning(
                     'Tentativa de confirmar pagamento PIX não pendente' \
                     ' | id_pagamento_pix=%s | status_atual=%s',
-                      id_pagamento_pix, status_mov)
+                      id_pagamento_pix, status_pix)
                 return jsonify(
                     {'erro': 'Apenas pagamentos PIX pendentes podem ser confirmados!'}
                     ), 409
@@ -3158,16 +3101,18 @@ def expirar_pagamento_pix_admin(id_pagamento_pix):
         
         with conexao() as cursor:
             cursor.execute(
-            "SELECT status FROM pagamentos_pix" \
+            "SELECT v.id_passageiro, p.status FROM viagens v" \
+            "   INNER JOIN pagamentos_pix p ON v.id = p.id_viagem" \
             "   WHERE id = %s FOR UPDATE",
                 (id_pagamento_pix,))
             
-            status_pagamento_pix = cursor.fetchone()
+            pagamento_pix = cursor.fetchone()
 
-            if not status_pagamento_pix:
-                logger.warning(
-                    'Pagamento PIX id=%s não encontrado.', id_pagamento_pix)
+            if not pagamento_pix:
+                logger.warning('Pagamento PIX id=%s não encontrado.', id_pagamento_pix)
                 return jsonify({'erro': 'Pagamento PIX não encontrado!'}), 404
+            
+            id_passageiro, status_pagamento_pix = pagamento_pix
 
             if status_pagamento_pix[0] != 'pendente':
                 logger.warning(
@@ -3180,7 +3125,8 @@ def expirar_pagamento_pix_admin(id_pagamento_pix):
             
             cursor.execute(
                 "SELECT id, metodo FROM pagamentos" \
-                "   WHERE id_passageiro = %s FOR UPDATE", (id_pagamento_pix,))
+                "   WHERE id_passageiro = %s FOR UPDATE",
+                    (id_passageiro,))
             
             pagamento = cursor.fetchone()
  
@@ -3215,11 +3161,6 @@ def expirar_pagamento_pix_admin(id_pagamento_pix):
             cursor.execute(
                 "UPDATE pagamentos_pix SET status = 'expirado'," \
                 "   expirado_em = NOW() WHERE id = %s AND status = 'pendente'",
-                    (id_pagamento_pix,))
-            
-            cursor.execute(
-                "UPDATE pagamentos SET status = 'expirado'" \
-                "   WHERE id_referencia = %s AND status = 'pendente'", 
                     (id_pagamento_pix,))
             
             cursor.execute(
