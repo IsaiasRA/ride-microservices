@@ -220,15 +220,139 @@ with conexao() as cursor:
 
 
     cursor.execute('''
+        CREATE TABLE IF NOT EXISTS status_empresas (
+            id INT UNSIGNED AUTO_INCREMENT PRIMARY KEY,
+            codigo VARCHAR(50) NOT NULL,
+            descricao TEXT NULL,
+            criado_em TIMESTAMP NOT NULL DEFAULT CURRENT_TIMESTAMP,
+
+            UNIQUE KEY uk_status_empresas_codigo (codigo)
+        ) ENGINE = InnoDB DEFAULT CHARSET = utf8mb4 COLLATE = utf8mb4_unicode_ci;
+    ''')
+
+
+    cursor.execute('''
+        CREATE TABLE IF NOT EXISTS niveis_risco_empresas (
+            id TINYINT UNSIGNED AUTO_INCREMENT PRIMARY KEY,
+            codigo VARCHAR(50) NOT NULL,
+            descricao TEXT NULL,
+            bloqueia_transacao BOOLEAN NOT NULL DEFAULT FALSE,
+            bloqueia_saque BOOLEAN NOT NULL DEFAULT FALSE,
+            exige_analise_manual BOOLEAN NOT NULL DEFAULT FALSE,
+            criado_em TIMESTAMP NOT NULL DEFAULT CURRENT_TIMESTAMP,
+            
+            UNIQUE KEY uk_niveis_risco_codigo (codigo)
+        ) ENGINE = InnoDB DEFAULT CHARSET = utf8mb4 COLLATE = utf8mb4_unicode_ci;
+    ''')
+
+
+    cursor.execute('''
+        CREATE TABLE IF NOT EXISTS empresas (
+            id INT UNSIGNED AUTO_INCREMENT PRIMARY KEY,
+            id_status_empresa INT UNSIGNED NOT NULL,
+            nome_social VARCHAR(255) NOT NULL,
+            razao_social VARCHAR(255) NOT NULL,
+            cnpj CHAR(14) NOT NULL CHECK(LENGTH(TRIM(cnpj)) = 14),
+            kyc_aprovado BOOLEAN NOT NULL DEFAULT FALSE,
+            data_kyc DATETIME NULL,
+            email_financeiro VARCHAR(150) NOT NULL CHECK(email_financeiro LIKE '%@%'),
+            telefone VARCHAR(20) NOT NULL CHECK(LENGTH(TRIM(telefone)) >= 8),
+            rua VARCHAR(150) NOT NULL,
+            numero VARCHAR(20) NOT NULL,
+            bairro VARCHAR(100) NOT NULL,
+            cidade VARCHAR(100) NOT NULL,
+            estado CHAR(2) NOT NULL CHECK(LENGTH(TRIM(estado)) = 2),
+            cep CHAR(8) NOT NULL CHECK(LENGTH(TRIM(cep)) = 8),
+            taxa_plataforma_padrao DECIMAL(14, 2) NOT NULL
+                CHECK(taxa_plataforma_padrao >= 0),
+            dias_repasse TINYINT UNSIGNED NOT NULL
+                COMMENT 'Ex: 7, 14, 30 dias',
+            split_automatico BOOLEAN NOT NULL DEFAULT TRUE,
+            metadata JSON NULL,
+            criado_em TIMESTAMP NOT NULL DEFAULT CURRENT_TIMESTAMP,
+            atualizado_em TIMESTAMP NOT NULL DEFAULT CURRENT_TIMESTAMP
+                ON UPDATE CURRENT_TIMESTAMP,
+                   
+            CONSTRAINT fk_empresas_status_empresa
+                FOREIGN KEY (id_status_empresa)
+                REFERENCES status_empresas(id)
+                ON DELETE RESTRICT ON UPDATE CASCADE,
+            
+            UNIQUE KEY uk_empresas_cnpj (cnpj),
+            UNIQUE KEY uk_empresas_email (email_financeiro),
+            UNIQUE KEY uk_empresas_telefone (telefone)
+        ) ENGINE = InnoDB DEFAULT CHARSET = utf8mb4 COLLATE = utf8mb4_unicode_ci;
+    ''')
+
+    cursor.execute(
+        "SHOW INDEX FROM empresas WHERE Key_name = 'idx_empresas_status_empresa'")
+    if not cursor.fetchone():
+        cursor.execute(
+            'CREATE INDEX idx_empresas_status_empresa ON empresas(id_status_empresa)')
+    
+    cursor.execute("SHOW INDEX FROM empresas WHERE Key_name = 'idx_empresas_data'")
+    if not cursor.fetchone():
+        cursor.execute(
+            'CREATE INDEX idx_empresas_data ON empresas(criado_em DESC)')
+        
+    
+    cursor.execute('''
+        CREATE TABLE IF NOT EXISTS empresas_risco (
+            id BIGINT UNSIGNED AUTO_INCREMENT PRIMARY KEY,
+            id_empresa INT UNSIGNED NOT NULL,
+            id_nivel_risco TINYINT UNSIGNED NOT NULL,
+            score INT UNSIGNED NULL COMMENT
+                '0-1000 ou modelo interno',
+            motivo VARCHAR(255) NOT NULL,
+            origem VARCHAR(50) NOT NULL
+                COMMENT 'antifraude, manual, sistema, chargeback',
+            analisado_por VARCHAR(100) NULL,
+            revisao_em DATETIME NULL,
+            criado_em TIMESTAMP NOT NULL CURRENT_TIMESTAMP,
+                   
+            CONSTRAINT fk_risco_empresa
+                FOREIGN KEY (id_empresa)
+                REFERENCES empresas(id)
+                ON DELETE RESTRICT ON UPDATE CASCADE,
+            
+            CONSTRAINT fk_nivel_risco_empresa
+                FOREIGN KEY (id_nivel_risco)
+                REFERENCES niveis_risco_empresas(id)
+                ON DELETE RESTRICT ON UPDATE CASCADE
+            
+        ) ENGINE = InnoDB DEFAULT CHARSET = utf8mb4 COLLATE = utf8mb4_unicode_ci;
+    ''')
+
+    cursor.execute(
+        "SHOW INDEX FROM empresas_risco WHERE Key_name = 'idx_risco_empresa'")
+    if not cursor.fetchone():
+        cursor.execute(
+            'CREATE INDEX idx_risco_empresa ON empresas_risco(id_empresa)')
+        
+    cursor.execute(
+        "SHOW INDEX FROM empresas_risco WHERE Key_name = 'idx_nivel_risco_empresa'")
+    if not cursor.fetchone():
+        cursor.execute(
+            'CREATE INDEX idx_nivel_risco_empresa ON empresas_risco(id_nivel_risco)')
+
+
+    cursor.execute('''
+        CREATE TABLE IF NOT EXISTS entidades_financeiras (
+            id BIGINT UNSIGNED AUTO_INCREMENT PRIMARY KEY,
+            id_referencia BIGINT UNSIGNED NOT NULL,
+            tipo VARCHAR(50) NOT NULL,
+            descricao TEXT NULL,
+            criado_em TIMESTAMP NOT NULL CURRENT_TIMESTAMP,
+            
+            UNIQUE KEY uk_entidade_ref_tipo (id_referencia, tipo)
+        ) ENGINE = InnoDB DEFAULT CHARSET = utf8mb4 COLLATE = utf8mb4_unicode_ci;
+    ''')
+
+
+    cursor.execute('''
         CREATE TABLE IF NOT EXISTS contas_financeiras (
             id BIGINT UNSIGNED AUTO_INCREMENT PRIMARY KEY,
             id_owner INT UNSIGNED NOT NULL,
-            tipo ENUM(
-                   'motorista', 
-                   'passageiro', 
-                   'empresa', 
-                   'parceiro', 
-                   'sistema') NOT NULL,
             moeda CHAR(3) NOT NULL DEFAULT 'BRL'
                    CHECK(moeda = UPPER(moeda)),
             saldo_disponivel DECIMAL(14, 2) NOT NULL DEFAULT 0.00
@@ -242,8 +366,13 @@ with conexao() as cursor:
             criado_em TIMESTAMP NOT NULL DEFAULT CURRENT_TIMESTAMP,
             atualizado_em TIMESTAMP NOT NULL DEFAULT CURRENT_TIMESTAMP
                 ON UPDATE CURRENT_TIMESTAMP,
+                   
+            CONSTRAINT fk_contas_owner
+                FOREIGN KEY (id_owner)
+                REFERENCES entidades_financeiras(id)
+                ON DELETE RESTRICT ON UPDATE CASCADE,
             
-            CONSTRAINT chk_saldo_disponivel_bloqueado
+            CONSTRAINT chk_contas_saldo_disponivel_bloqueado
                 CHECK(saldo_disponivel + saldo_bloqueado >= 0),
 
             UNIQUE KEY uk_contas_owner (tipo, id_owner, moeda)
@@ -331,11 +460,11 @@ with conexao() as cursor:
 
 
     cursor.execute('''
-        CREATE TABLE IF NOT EXISTS metodos_pagamento (
+        CREATE TABLE IF NOT EXISTS metodos_snapshot (
             id SMALLINT UNSIGNED AUTO_INCREMENT PRIMARY KEY,
-            codigo VARCHAR(30) NOT NULL,
+            codigo VARCHAR(50) NOT NULL,
             nome VARCHAR(100) NOT NULL,
-            descricao VARCHAR(255) NULL,
+            descricao TEXT NULL,
             ordem_exibicao TINYINT NOT NULL,
             ativo BOOLEAN NOT NULL DEFAULT TRUE,
             criado_em TIMESTAMP NOT NULL DEFAULT CURRENT_TIMESTAMP,
@@ -349,11 +478,25 @@ with conexao() as cursor:
         CREATE TABLE IF NOT EXISTS status_pagamento (
             id TINYINT UNSIGNED AUTO_INCREMENT PRIMARY KEY,
             codigo VARCHAR(50) NOT NULL,
-            descricao VARCHAR(255) NULL,
+            descricao TEXT NULL,
             finalizador BOOLEAN NOT NULL,
-            criado_em TIMESTAMP NOT NULL CURRENT_TIMESTAMP,
+            criado_em TIMESTAMP NOT NULL DEFAULT CURRENT_TIMESTAMP,
             
             UNIQUE KEY uk_status_codigo (codigo)
+        ) ENGINE = InnoDB DEFAULT CHARSET = utf8mb4 COLLATE = utf8mb4_unicode_ci;
+    ''')
+
+
+    cursor.execute('''
+        CREATE TABLE IF NOT EXISTS gateways (
+            id BIGINT UNSIGNED AUTO_INCREMENT PRIMARY KEY,
+            gateway VARCHAR(50) NOT NULL,
+            gateway_transaction_id VARCHAR(100) NOT NULL,
+            ativo BOOLEAN NOT NULL DEFAULT TRUE,
+            descricao TEXT NULL,
+            criado_em TIMESTAMP NOT NULL DEFAULT CURRENT_TIMESTAMP,
+            
+            UNIQUE KEY uk_gateways_gateway_tx (gateway, gateway_transaction_id)
         ) ENGINE = InnoDB DEFAULT CHARSET = utf8mb4 COLLATE = utf8mb4_unicode_ci;
     ''')
 
@@ -361,33 +504,33 @@ with conexao() as cursor:
     cursor.execute('''
         CREATE TABLE IF NOT EXISTS pagamentos (
             id BIGINT UNSIGNED AUTO_INCREMENT PRIMARY KEY,
-            id_referencia INT UNSIGNED NOT NULL,
+            id_viagem INT UNSIGNED NOT NULL,
             id_passageiro INT UNSIGNED NOT NULL,
-            id_metodo_pagamento SMALLINT UNSIGNED NOT NULL,
+            id_metodo_snapshot SMALLINT UNSIGNED NOT NULL,
             id_status_pagamento TINYINT UNSIGNED NOT NULL,
+            id_gateway BIGINT UNSIGNED NOT NULL,
             idempotency_key VARCHAR(64) NOT NULL,
             moeda CHAR(3) NOT NULL DEFAULT 'BRL'
                 CHECK(moeda = UPPER(moeda)),
+            metadata JSON NULL,
             valor_bruto DECIMAL(14, 2) NOT NULL CHECK(valor_bruto > 0),
-            taxa_gateway DECIMAL(14, 2) NOT NULL DEFAULT 0.00
-                CHECK(taxa_gateway >= 0),
-            taxa_plataforma DECIMAL(14, 2) NOT NULL DEFAULT 0.00
-                CHECK(taxa_plataforma >= 0),
-            valor_liquido DECIMAL(14, 2) NOT NULL CHECK(valor_liquido > 0),
+            total_taxas DECIMAL(14, 2) NOT NULL CHECK(total_taxas >= 0),
+            valor_liquido DECIMAL(14, 2) NOT NULL CHECK(valor_liquido >= 0),
+            valor_desconto DECIMAL(14, 2) NOT NULL DEFAULT 0.00
+                 CHECK(valor_desconto >= 0)
             valor_confirmado DECIMAL(14, 2) NULL
-                CHECK(valor_confirmado IS NULL OR valor_confirmado > 0),
+                CHECK(valor_confirmado IS NULL OR valor_confirmado >= 0),
             origem ENUM('passageiro', 'admin', 'sistema') NOT NULL,
             criado_por VARCHAR(50) NULL,
             tentativas SMALLINT UNSIGNED NOT NULL DEFAULT 0,
-            gateway VARCHAR(50) NULL,
-            gateway_transaction_id VARCHAR(100) NULL,
             confirmado_em DATETIME NULL,
             falhou_em DATETIME NULL,
             cancelado_em DATETIME NULL,
+            descricao TEXT NULL,
             criado_em TIMESTAMP NOT NULL DEFAULT CURRENT_TIMESTAMP,
             
-            CONSTRAINT fk_pagamentos_ref
-                FOREIGN KEY (id_referencia)
+            CONSTRAINT fk_pagamentos_viagem
+                FOREIGN KEY (id_viagem)
                 REFERENCES viagens(id)
                 ON DELETE RESTRICT ON UPDATE CASCADE,
             
@@ -397,8 +540,8 @@ with conexao() as cursor:
                 ON DELETE RESTRICT ON UPDATE CASCADE,
             
             CONSTRAINT fk_pagamentos_metodo
-                FOREIGN KEY (id_metodo_pagamento)
-                REFERENCES metodos_pagamento(id)
+                FOREIGN KEY (id_metodo_snapshot)
+                REFERENCES metodos_snapshot(id)
                 ON DELETE RESTRICT ON UPDATE CASCADE,
             
             CONSTRAINT fk_pagamentos_status
@@ -406,8 +549,15 @@ with conexao() as cursor:
                 REFERENCES status_pagamento(id)
                 ON DELETE RESTRICT ON UPDATE CASCADE,
             
-            UNIQUE KEY uk_pagamentos_idempotency_key (idempotency_key),
-            UNIQUE KEY uk_pagamentos_gateway_tx (gateway, gateway_transaction_id)
+            CONSTRAINT fk_pagamentos_gateway
+                FOREIGN KEY (id_gateway)
+                REFERENCES gateways(id)
+                ON DELETE RESTRICT ON UPDATE CASCADE,
+                   
+            CONSTRAINT chk_pagamentos_liquido
+                CHECK(valor_liquido = valor_bruto - total_taxas),
+            
+            UNIQUE KEY uk_pagamentos_idempotency_key (idempotency_key)
         ) ENGINE = InnoDB DEFAULT CHARSET = utf8mb4 COLLATE = utf8mb4_unicode_ci;
     ''')
 
@@ -416,6 +566,13 @@ with conexao() as cursor:
     if not cursor.fetchone():
         cursor.execute(
             'CREATE INDEX idx_pagamentos_idempotency_key ON pagamentos(idempotency_key)')
+        
+    cursor.execute(
+        "SHOW INDEX FROM pagamentos WHERE Key_name = 'idx_pagamentos_gateway'")
+    if not cursor.fetchone():
+        cursor.execute(
+            'CREATE INDEX idx_pagamentos_gateway ON pagamentos(id_gateway)')
+
 
     cursor.execute(
         "SHOW INDEX FROM pagamentos WHERE Key_name = 'idx_pagamentos_data'")
@@ -427,20 +584,22 @@ with conexao() as cursor:
         "SHOW INDEX FROM pagamentos WHERE Key_name = 'idx_pagamentos_status_data'")
     if not cursor.fetchone():
         cursor.execute(
-            'CREATE INDEX idx_pagamentos_status_data ON pagamentos(status, criado_em DESC)')
+            'CREATE INDEX idx_pagamentos_status_data' \
+            ' ON pagamentos(id_status_pagamento, criado_em DESC)')
         
     cursor.execute(
-        "SHOW INDEX FROM pagamentos WHERE Key_name = 'idx_pagamentos_passageiro'")
+        "SHOW INDEX FROM pagamentos WHERE Key_name = 'idx_pagamentos_passageiro_data'")
     if not cursor.fetchone():
         cursor.execute(
-            'CREATE INDEX idx_pagamentos_passageiro' \
-            ' ON pagamentos(id_passageiro, id_metodo_pagamento)')
+            'CREATE INDEX idx_pagamentos_passageiro_data' \
+            ' ON pagamentos(id_passageiro, criado_em DESC)')
         
     cursor.execute(
-        "SHOW INDEX FROM pagamentos WHERE Key_name = 'idx_pagamentos_ref_status'")
+        "SHOW INDEX FROM pagamentos WHERE Key_name = 'idx_pagamentos_viagem_status'")
     if not cursor.fetchone():
         cursor.execute(
-            'CREATE INDEX idx_pagamentos_ref_status ON pagamentos(id_referencia, status)')
+            'CREATE INDEX idx_pagamentos_viagem_status' \
+            ' ON pagamentos(id_viagem, id_status_pagamento)')
     
 
     cursor.execute('''
@@ -449,13 +608,15 @@ with conexao() as cursor:
             id_pagamento BIGINT UNSIGNED NOT NULL,
             evento VARCHAR(50) NOT NULL,
             origem VARCHAR(50) NOT NULL,
+            metadata JSON NULL,
+            descricao TEXT NULL,
             payload JSON,
             criado_em TIMESTAMP NOT NULL DEFAULT CURRENT_TIMESTAMP,
             
             CONSTRAINT fk_eventos_pagamento
                 FOREIGN KEY (id_pagamento)
                 REFERENCES pagamentos(id)
-                ON DELETE RESTRICT ON UPDATE CASCADE
+                ON DELETE CASCADE ON UPDATE CASCADE
         ) ENGINE = InnoDB DEFAULT CHARSET = utf8mb4 COLLATE = utf8mb4_unicode_ci;
     ''')
 
@@ -465,6 +626,44 @@ with conexao() as cursor:
         cursor.execute(
             'CREATE INDEX idx_eventos_pagamento_data' \
             ' ON pagamentos_eventos(id_pagamento, criado_em DESC)')
+        
+    
+    cursor.execute('''
+        CREATE TABLE IF NOT EXISTS tipos_taxas (
+            id BIGINT UNSIGNED AUTO_INCREMENT PRIMARY KEY,
+            codigo VARCHAR(50) NOT NULL,
+            descricao TEXT NULL,
+            criado_em TIMESTAMP NOT NULL DEFAULT CURRENT_TIMESTAMP,
+                   
+            UNIQUE KEY uk_tipos_codigo (codigo)
+        ) ENGINE = InnoDB DEFAULT CHARSET = utf8mb4 COLLATE = utf8mb4_unicode_ci;
+    ''')
+
+    
+    cursor.execute('''
+        CREATE TABLE IF NOT EXISTS pagamentos_taxas (
+            id BIGINT UNSIGNED AUTO_INCREMENT PRIMARY KEY,
+            id_pagamento BIGINT UNSIGNED NOT NULL,
+            id_tipo_taxa BIGINT UNSIGNED NOT NULL,
+            percentual DECIMAL(5, 2) NOT NULL CHECK(percentual > 0),
+            valor_taxa DECIMAL(14, 2) NOT NULL CHECK(valor_taxa > 0),
+            metadata JSON NULL,
+            descricao TEXT NULL,
+            criado_em TIMESTAMP NOT NULL DEFAULT CURRENT_TIMESTAMP,
+
+            CONSTRAINT fk_taxas_pagamento
+                FOREIGN KEY (id_pagamento)
+                REFERENCES pagamentos(id)
+                ON DELETE RESTRICT ON UPDATE CASCADE,
+            
+            CONSTRAINT fk_taxas_tipo
+                FOREIGN KEY (id_tipo_taxa)
+                REFERENCES tipos_taxas(id)
+                ON DELETE RESTRICT ON UPDATE CASCADE,
+            
+            UNIQUE KEY uk_taxas_pagamento (id_pagamento, id_tipo_taxa)
+        ) ENGINE = InnoDB DEFAULT CHARSET = utf8mb4 COLLATE = utf8mb4_unicode_ci;
+    ''')
 
         
     cursor.execute('''
