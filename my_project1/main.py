@@ -232,9 +232,36 @@ with conexao() as cursor:
 
 
     cursor.execute('''
+        CREATE TABLE IF NOT EXISTS status_documentacao_empresas (
+            id TINYINT UNSIGNED AUTO_INCREMENT PRIMARY KEY,
+            codigo ENUM(
+                   'pendente',
+                   'em_analise',
+                   'aprovado',
+                   'rejeitado',
+                   'suspenso'
+                ) NOT NULL,
+            permite_transacionar BOOLEAN NOT NULL DEFAULT FALSE,
+            exige_analise_manual BOOLEAN NOT NULL DEFAULT FALSE,
+            bloqueia_saques BOOLEAN NOT NULL DEFAULT TRUE,
+            descricao TEXT NULL,
+            criado_em TIMESTAMP NOT NULL DEFAULT CURRENT_TIMESTAMP,
+            
+            UNIQUE KEY uk_documentacao_codigo (codigo)
+        ) ENGINE = InnoDB DEFAULT CHARSET = utf8mb4 COLLATE = utf8mb4_unicode_ci;
+    ''')
+
+
+    cursor.execute('''
         CREATE TABLE IF NOT EXISTS niveis_risco_empresas (
             id TINYINT UNSIGNED AUTO_INCREMENT PRIMARY KEY,
-            codigo VARCHAR(50) NOT NULL,
+            codigo ENUM(
+                   'informativo',
+                   'baixo',
+                   'medio',
+                   'alto',
+                   'critico'
+                ) NOT NULL,
             ordem TINYINT UNSIGNED NOT NULL,
             bloqueia_transacao BOOLEAN NOT NULL DEFAULT FALSE,
             bloqueia_saque BOOLEAN NOT NULL DEFAULT FALSE,
@@ -271,7 +298,6 @@ with conexao() as cursor:
             nome_social VARCHAR(255) NOT NULL,
             razao_social VARCHAR(255) NOT NULL,
             cnpj CHAR(14) NOT NULL CHECK(LENGTH(TRIM(cnpj)) = 14),
-            data_kyc DATETIME NULL,
             risco_score_atual SMALLINT UNSIGNED NOT NULL DEFAULT 0,
             email_financeiro VARCHAR(150) NOT NULL
                 CHECK(email_financeiro LIKE '%@%'),
@@ -333,6 +359,38 @@ with conexao() as cursor:
         cursor.execute(
             'CREATE INDEX idx_empresas_status_risco' \
             ' ON empresas(id_status_empresa, id_risco_atual)')
+        
+    
+    cursor.execute('''
+        CREATE TABLE IF NOT EXISTS empresas_documentacao (
+            id BIGINT UNSIGNED AUTO_INCREMENT PRIMARY KEY,
+            id_empresa INT UNSIGNED NOT NULL,
+            id_status_documentacao TINYINT UNSIGNED NOT NULL,
+            analisado_por VARCHAR(100) NOT NULL,
+            motivo VARCHAR(255) NOT NULL,
+            metadata JSON NULL,
+            ativo BOOLEAN NOT NULL DEFAULT TRUE,
+            revogado_em DATETIME NULL,
+            criado_em TIMESTAMP NOT NULL DEFAULT CURRENT_TIMESTAMP,
+                   
+            CONSTRAINT fk_documentacao_empresa
+                FOREIGN KEY (id_empresa)
+                REFERENCES empresas(id)
+                ON DELETE CASCADE ON UPDATE CASCADE,
+                   
+            CONSTRAINT fk_documentacao_status
+                FOREIGN KEY (id_status_documentacao)
+                REFERENCES status_documentacao_empresas(id)
+                ON DELETE CASCADE ON UPDATE CASCADE,
+            
+            CONSTRAINT chk_documentacao_revogado
+                CHECK(
+                   (ativo = TRUE AND revogado IS NULL)
+
+                OR (ativo = FALSE AND revogado IS NOT NULL)
+            )
+        ) ENGINE = InnoDB DEFAULT CHARSET = utf8mb4 COLLATE = utf8mb4_unicode_ci;
+    ''')
     
 
     cursor.execute('''
@@ -363,7 +421,7 @@ with conexao() as cursor:
             CONSTRAINT fk_nivel_risco_empresa
                 FOREIGN KEY (id_nivel_risco)
                 REFERENCES niveis_risco_empresas(id)
-                ON DELETE RESTRICT ON UPDATE CASCADE,
+                ON DELETE CASCADE ON UPDATE CASCADE,
                    
             CONSTRAINT chk_risco_revogado
                 CHECK(
@@ -376,7 +434,7 @@ with conexao() as cursor:
     ''')
 
     cursor.execute(
-        "SHOW INDEX FROM empresas_risco WHERE Key_name = 'idx_risco_empresa_data'")
+        "SHOW INDEX FROM empresas_risco WHERE Key_name = 'idx_risco_empresa_principal'")
     if not cursor.fetchone():
         cursor.execute(
             'CREATE INDEX idx_risco_empresa_principal' \
@@ -392,14 +450,26 @@ with conexao() as cursor:
     cursor.execute('''
         CREATE TABLE IF NOT EXISTS niveis_severidade (
             id TINYINT UNSIGNED AUTO_INCREMENT PRIMARY KEY,
-            codigo VARCHAR(50) NOT NULL,
+            codigo ENUM(
+                   'informativo',
+                   'baixo',
+                   'medio',
+                   'alto',
+                   'critico'
+                ) NOT NULL,
             peso_risco SMALLINT UNSIGNED NOT NULL
                 COMMENT 'Quanto isso impacta no score',
             ordem TINYINT UNSIGNED NOT NULL,
             gera_bloqueio_transacoes BOOLEAN NOT NULL DEFAULT FALSE,
             gera_bloqueio_saques BOOLEAN NOT NULL DEFAULT FALSE,
             exige_analise_manual BOOLEAN NOT NULL DEFAULT FALSE,
-            cor_dashboard VARCHAR(50) NULL
+            cor_dashboard ENUM(
+                   'blue',
+                   'green',
+                   'yellow',
+                   'orange',
+                   'red'
+                ) NULL
                 COMMENT 'Ex: green, yellow, orange, red',
             ativo BOOLEAN NOT NULL DEFAULT TRUE,
             descricao TEXT NULL,
