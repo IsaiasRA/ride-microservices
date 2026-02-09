@@ -235,12 +235,27 @@ with conexao() as cursor:
         CREATE TABLE IF NOT EXISTS niveis_risco_empresas (
             id TINYINT UNSIGNED AUTO_INCREMENT PRIMARY KEY,
             codigo VARCHAR(50) NOT NULL,
-            descricao TEXT NULL,
             ordem TINYINT UNSIGNED NOT NULL,
             bloqueia_transacao BOOLEAN NOT NULL DEFAULT FALSE,
             bloqueia_saque BOOLEAN NOT NULL DEFAULT FALSE,
             exige_analise_manual BOOLEAN NOT NULL DEFAULT FALSE,
+            descricao TEXT NULL,
             criado_em TIMESTAMP NOT NULL DEFAULT CURRENT_TIMESTAMP,
+
+            CONSTRAINT chk_codigo_risco
+                CHECK(
+                   (codigo IN ('informativo', 'baixo')
+                   AND bloqueia_transacao = FALSE
+                   AND bloqueia_saque = FALSE)
+                
+                OR (codigo = 'medio'
+                   AND bloqueia_transacao = FALSE
+                   AND bloqueia_saque = TRUE)
+
+                OR (codigo IN ('alto', 'critico')
+                   AND bloqueia_transacao = TRUE
+                   AND bloqueia_saque = TRUE)
+            ),
             
             UNIQUE KEY uk_niveis_risco_codigo (codigo),
             UNIQUE KEY uk_niveis_risco_ordem (ordem)
@@ -257,8 +272,9 @@ with conexao() as cursor:
             razao_social VARCHAR(255) NOT NULL,
             cnpj CHAR(14) NOT NULL CHECK(LENGTH(TRIM(cnpj)) = 14),
             data_kyc DATETIME NULL,
-            risco_score_atual INT UNSIGNED NOT NULL DEFAULT 0,
-            email_financeiro VARCHAR(150) NOT NULL CHECK(email_financeiro LIKE '%@%'),
+            risco_score_atual SMALLINT UNSIGNED NOT NULL DEFAULT 0,
+            email_financeiro VARCHAR(150) NOT NULL
+                CHECK(email_financeiro LIKE '%@%'),
             telefone VARCHAR(20) NOT NULL CHECK(LENGTH(TRIM(telefone)) >= 8),
             rua VARCHAR(150) NOT NULL,
             numero VARCHAR(20) NOT NULL,
@@ -266,13 +282,15 @@ with conexao() as cursor:
             cidade VARCHAR(100) NOT NULL,
             estado CHAR(2) NOT NULL CHECK(LENGTH(TRIM(estado)) = 2),
             cep CHAR(8) NOT NULL CHECK(LENGTH(TRIM(cep)) = 8),
-            taxa_plataforma_padrao DECIMAL(5, 2) NOT NULL
-                CHECK(taxa_plataforma_padrao >= 0),
+            taxa_plataforma_padrao DECIMAL(4, 2) NOT NULL
+                CHECK(taxa_plataforma_padrao >= 30),
             dias_repasse TINYINT UNSIGNED NOT NULL
-                COMMENT 'Ex: 7, 14, 30 dias',
+                CHECK(dias_repasse IN (1, 7, 14, 30))
+                COMMENT 'Ex: 1, 7, 14, 30 dias',
             risco_automatico BOOLEAN NOT NULL DEFAULT TRUE,
             split_automatico BOOLEAN NOT NULL DEFAULT TRUE,
             metadata JSON NULL,
+            descricao TEXT NULL,
             criado_em TIMESTAMP NOT NULL DEFAULT CURRENT_TIMESTAMP,
             atualizado_em TIMESTAMP NOT NULL DEFAULT CURRENT_TIMESTAMP
                 ON UPDATE CURRENT_TIMESTAMP,
@@ -287,9 +305,7 @@ with conexao() as cursor:
                 REFERENCES niveis_risco_empresas(id)
                 ON DELETE RESTRICT ON UPDATE CASCADE,
              
-            UNIQUE KEY uk_empresas_cnpj (cnpj),
-            UNIQUE KEY uk_empresas_email (email_financeiro),
-            UNIQUE KEY uk_empresas_telefone (telefone)
+            UNIQUE KEY uk_empresas_cnpj (cnpj)
         ) ENGINE = InnoDB DEFAULT CHARSET = utf8mb4 COLLATE = utf8mb4_unicode_ci;
     ''')
         
@@ -324,29 +340,38 @@ with conexao() as cursor:
             id BIGINT UNSIGNED AUTO_INCREMENT PRIMARY KEY,
             id_empresa INT UNSIGNED NOT NULL,
             id_nivel_risco TINYINT UNSIGNED NOT NULL,
-            score INT UNSIGNED NULL CHECK(score <= 1000)
+            score INT UNSIGNED NOT NULL CHECK(score BETWEEN 0 AND 1000)
                 COMMENT '0-1000 ou modelo interno',
             score_calculado BOOLEAN NOT NULL DEFAULT TRUE,
+            versao_modelo VARCHAR(30) NOT NULL,
             motivo VARCHAR(255) NOT NULL,
             origem VARCHAR(50) NOT NULL
                 COMMENT 'antifraude, manual, sistema, chargeback',
-            analisado_por VARCHAR(100) NULL,
-            revisao_em DATETIME NULL,
             ativo BOOLEAN NOT NULL DEFAULT TRUE,
+            analisado_por VARCHAR(100) NULL,
+            descricao TEXT NULL,
+            revisao_em DATETIME NULL,
+            revogado_em DATETIME NULL,
             detectado_em DATETIME NULL,
             criado_em TIMESTAMP NOT NULL DEFAULT CURRENT_TIMESTAMP,
                    
             CONSTRAINT fk_risco_empresa
                 FOREIGN KEY (id_empresa)
                 REFERENCES empresas(id)
-                ON DELETE RESTRICT ON UPDATE CASCADE,
+                ON DELETE CASCADE ON UPDATE CASCADE,
             
             CONSTRAINT fk_nivel_risco_empresa
                 FOREIGN KEY (id_nivel_risco)
                 REFERENCES niveis_risco_empresas(id)
                 ON DELETE RESTRICT ON UPDATE CASCADE,
+                   
+            CONSTRAINT chk_risco_revogado
+                CHECK(
+                   (ativo = TRUE AND revogado_em IS NULL)
+                   OR
+                   (ativo = FALSE AND revogado_em IS NOT NULL)
+                )
             
-            UNIQUE KEY uk_empresa_risco_ativo (id_empresa, ativo)
         ) ENGINE = InnoDB DEFAULT CHARSET = utf8mb4 COLLATE = utf8mb4_unicode_ci;
     ''')
 
@@ -354,15 +379,8 @@ with conexao() as cursor:
         "SHOW INDEX FROM empresas_risco WHERE Key_name = 'idx_risco_empresa_data'")
     if not cursor.fetchone():
         cursor.execute(
-            'CREATE INDEX idx_risco_empresa_data' \
-            ' ON empresas_risco(id_empresa, criado_em DESC)')
-        
-    cursor.execute(
-        "SHOW INDEX FROM empresas_risco WHERE Key_name = 'idx_empresa_risco_ativo'")
-    if not cursor.fetchone():
-        cursor.execute(
-            'CREATE INDEX idx_empresa_risco_ativo' \
-            ' ON empresas_risco(id_empresa, ativo)')
+            'CREATE INDEX idx_risco_empresa_principal' \
+            ' ON empresas_risco(id_empresa, ativo, criado_em DESC)')
         
     cursor.execute(
         "SHOW INDEX FROM empresas_risco WHERE Key_name = 'idx_nivel_risco_empresa'")
@@ -375,7 +393,6 @@ with conexao() as cursor:
         CREATE TABLE IF NOT EXISTS niveis_severidade (
             id TINYINT UNSIGNED AUTO_INCREMENT PRIMARY KEY,
             codigo VARCHAR(50) NOT NULL,
-            descricao VARCHAR(255) NULL,
             peso_risco SMALLINT UNSIGNED NOT NULL
                 COMMENT 'Quanto isso impacta no score',
             ordem TINYINT UNSIGNED NOT NULL,
@@ -385,6 +402,7 @@ with conexao() as cursor:
             cor_dashboard VARCHAR(50) NULL
                 COMMENT 'Ex: green, yellow, orange, red',
             ativo BOOLEAN NOT NULL DEFAULT TRUE,
+            descricao TEXT NULL,
             criado_em TIMESTAMP NOT NULL DEFAULT CURRENT_TIMESTAMP,
             
             UNIQUE KEY uk_severidade_codigo (codigo),
@@ -403,13 +421,13 @@ with conexao() as cursor:
                 COMMENT 'chargeback, kyc_aprovado,
                         fraude_suspeita, analise_manual',
             pontos_risco INT NULL COMMENT 'quanto somou no score',
-            descricao TEXT NULL,
-            correlation_id VARCHAR(64) NULL,
+            correlation_id BINARY(16) NOT NULL
+                DEFAULT (UUID_TO_BIN(UUID())),
             origem VARCHAR(50) NOT NULL
                 COMMENT 'antifraude, sistema, manual, gateway',
             automatico BOOLEAN NOT NULL DEFAULT TRUE,
             metadata JSON NULL,
-            
+            descricao TEXT NULL,
             criado_em TIMESTAMP NOT NULL DEFAULT CURRENT_TIMESTAMP,
             
             CONSTRAINT fk_risco_eventos_empresa
@@ -431,14 +449,6 @@ with conexao() as cursor:
 
     cursor.execute(
         "SHOW INDEX FROM empresas_risco_eventos" \
-        " WHERE Key_name = 'idx_risco_eventos_empresa_data'")
-    if not cursor.fetchone():
-        cursor.execute(
-            'CREATE INDEX idx_risco_eventos_empresa_data' \
-            ' ON empresas_risco_eventos(id_empresa, criado_em DESC)')
-
-    cursor.execute(
-        "SHOW INDEX FROM empresas_risco_eventos" \
         " WHERE Key_name = 'idx_risco_eventos_severidade'")
     if not cursor.fetchone():
         cursor.execute(
@@ -452,6 +462,22 @@ with conexao() as cursor:
         cursor.execute(
             'CREATE INDEX idx_risco_eventos' \
             ' ON empresas_risco_eventos(id_risco)')
+        
+    cursor.execute(
+        "SHOW INDEX FROM empresas_risco_eventos" \
+        " WHERE Key_name = 'idx_risco_eventos_correlation'")
+    if not cursor.fetchone():
+        cursor.execute(
+            'CREATE INDEX idx_risco_eventos_correlation' \
+            ' ON empresas_risco_eventos(correlation_id)')
+
+    cursor.execute(
+        "SHOW INDEX FROM empresas_risco_eventos" \
+        " WHERE Key_name = 'idx_risco_eventos_empresa_data'")
+    if not cursor.fetchone():
+        cursor.execute(
+            'CREATE INDEX idx_risco_eventos_empresa_data' \
+            ' ON empresas_risco_eventos(id_empresa, criado_em DESC)')
 
 
     cursor.execute('''
