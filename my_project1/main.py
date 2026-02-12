@@ -244,7 +244,7 @@ with conexao() as cursor:
             gera_bloqueio_transacoes BOOLEAN NOT NULL DEFAULT FALSE,
             gera_bloqueio_saques BOOLEAN NOT NULL DEFAULT FALSE,
             exige_analise_manual BOOLEAN NOT NULL DEFAULT FALSE,
-            cor_dashboard VARCHAR(30) NOT NULL,
+            cor_dashboard VARCHAR(30) NOT NULL
                 COMMENT 'Ex: blue, green, yellow, orange, red',
             ativo BOOLEAN NOT NULL DEFAULT TRUE,
             ativo_flag TINYINT AS
@@ -276,7 +276,7 @@ with conexao() as cursor:
 
 
     cursor.execute('''
-        CREATE TABLE IF NOT EXISTS empresa_operacao_policy (
+        CREATE TABLE IF NOT EXISTS empresas_operacao_policy (
             id SMALLINT UNSIGNED AUTO_INCREMENT PRIMARY KEY,
             codigo VARCHAR(40) NOT NULL
                 CHECK(codigo REGEXP '^[a-z0-9_]+$'),
@@ -316,8 +316,6 @@ with conexao() as cursor:
             nome_social VARCHAR(255) NOT NULL,
             razao_social VARCHAR(255) NOT NULL,
             cnpj CHAR(14) NOT NULL CHECK(LENGTH(TRIM(cnpj)) = 14),
-            risco_score_atual SMALLINT UNSIGNED NOT NULL
-                DEFAULT 0 CHECK(risco_score_atual BETWEEN 0 AND 1000),
             email_financeiro VARCHAR(150) NOT NULL
                 CHECK(email_financeiro REGEXP '^[^@]+@[^@]+\.[^@]+$'),
             telefone VARCHAR(20) NOT NULL CHECK(telefone REGEXP '^[0-9]+$'),
@@ -332,8 +330,13 @@ with conexao() as cursor:
             dias_repasse TINYINT UNSIGNED NOT NULL
                 CHECK(dias_repasse IN (1, 7, 14, 30))
                 COMMENT 'Ex: 1, 7, 14, 30 dias',
+            risco_score_atual SMALLINT UNSIGNED NOT NULL
+                DEFAULT 0 CHECK(risco_score_atual BETWEEN 0 AND 1000),
+            versao_score INT UNSIGNED NOT NULL DEFAULT 0,
+            risco_bloqueado BOOLEAN NOT NULL DEFAULT FALSE,
             risco_automatico BOOLEAN NOT NULL DEFAULT TRUE,
             split_automatico BOOLEAN NOT NULL DEFAULT TRUE,
+            bloqueado BOOLEAN NOT NULL DEFAULT FALSE,
             metadata JSON NULL,
             descricao TEXT NULL,
             risco_atualizado_em DATETIME NULL,
@@ -359,7 +362,7 @@ with conexao() as cursor:
                    
             CONSTRAINT fk_empresa_operacao_policy
                 FOREIGN KEY (id_operacao_policy)
-                REFERENCES empresa_operacao_policy(id)
+                REFERENCES empresas_operacao_policy(id)
                 ON DELETE RESTRICT ON UPDATE CASCADE,
              
             UNIQUE KEY uk_empresa_cnpj (cnpj)
@@ -367,11 +370,11 @@ with conexao() as cursor:
     ''')
         
     cursor.execute(
-        "SHOW INDEX FROM empresas WHERE Key_name = 'idx_empresa_nivel_risco'")
+        "SHOW INDEX FROM empresas WHERE Key_name = 'idx_empresa_risco_score_atual'")
     if not cursor.fetchone():
         cursor.execute(
-            'CREATE INDEX idx_empresa_nivel_risco' \
-            ' ON empresas(id_risco_atual)')
+            'CREATE INDEX idx_empresa_risco_score_atual' \
+            ' ON empresas(id_risco_atual, risco_score_atual)')
 
     cursor.execute("SHOW INDEX FROM empresas WHERE Key_name = 'idx_empresa_data'")
     if not cursor.fetchone():
@@ -420,6 +423,67 @@ with conexao() as cursor:
             UNIQUE KEY uk_origem_risco_codigo (codigo, ativo_flag)
         ) ENGINE = InnoDB DEFAULT CHARSET = utf8mb4 COLLATE = utf8mb4_unicode_ci;
     ''')
+
+
+    cursor.execute('''
+        CREATE TABLE IF NOT EXISTS tipos_motor (
+            id TINYINT UNSIGNED AUTO_INCREMENT PRIMARY KEY,
+            codigo VARCHAR(40) NOT NULL
+                CHECK(codigo REGEXP '^[a-z0-9_]+$'),
+            nome VARCHAR(100) NOT NULL,
+            descricao TEXT NULL,
+            ativo BOOLEAN NOT NULL DEFAULT TRUE,
+            ativo_flag TINYINT AS
+                (CASE WHEN ativo = TRUE THEN 1 ELSE NULL END) STORED,
+            criado_em TIMESTAMP NOT NULL DEFAULT CURRENT_TIMESTAMP,
+            
+            UNIQUE KEY uk_motor_ativo (codigo, ativo_flag)
+        ) ENGINE = InnoDB DEFAULT CHARSET = utf8mb4 COLLATE = utf8mb4_unicode_ci;
+    ''')
+
+
+    cursor.execute('''
+        CREATE TABLE IF NOT EXISTS versoes_mecanismo_risco (
+            id SMALLINT UNSIGNED AUTO_INCREMENT PRIMARY KEY,
+            id_motor TINYINT UNSIGNED NOT NULL,
+            versao VARCHAR(20) NOT NULL
+                COMMENT 'Ex: 1.0.0, 2.1.3',
+            nome VARCHAR(100) NOT NULL
+                COMMENT 'Nome interno da versão',
+            descricao TEXT NULL,
+            algoritmo_hash CHAR(64) NOT NULL
+                COMMENT 'Hash do código do motor / modelo',
+            exige_reprocessando BOOLEAN NOT NULL DEFAULT FALSE
+                COMMENT 'Se TRUE, recomenda recalcular scores antigos',
+            ativo BOOLEAN NOT NULL DEFAULT TRUE,
+            ativo_flag TINYINT AS
+                (CASE WHEN ativo = TRUE THEN 1 ELSE NULL END) STORED,
+            ativado_em DATETIME NULL,
+            desativado_em DATETIME NULL,
+            criado_em TIMESTAMP NOT NULL DEFAULT CURRENT_TIMESTAMP,
+                   
+            CONSTRAINT fk_versao_motor
+                FOREIGN KEY (id_motor)
+                REFERENCES tipos_motor(id)
+                ON DELETE RESTRICT ON UPDATE CASCADE,
+                   
+            CONSTRAINT chk_versao_ativa
+                CHECK(
+                   (ativo = TRUE AND ativado_em IS NOT NULL)
+                
+                OR (ativo = FALSE AND desativado_em IS NOT NULL)
+            ),
+            
+            UNIQUE KEY uk_versao (versao, ativo_flag)
+        ) ENGINE = InnoDB DEFAULT CHARSET = utf8mb4 COLLATE = utf8mb4_unicode_ci;
+    ''')
+
+    cursor.execute(
+        "SHOW INDEX FROM versoes_mecanismo_risco" \
+        " WHERE Key_name = 'idx_versao_ativa'")
+    if not cursor.fetchone():
+        cursor.execute(
+            'CREATE INDEX idx_versao_ativa ON versoes_mecanismo_risco(ativo)')
     
 
     cursor.execute('''
@@ -428,10 +492,10 @@ with conexao() as cursor:
             id_empresa INT UNSIGNED NOT NULL,
             id_nivel_risco TINYINT UNSIGNED NOT NULL,
             id_origem_risco SMALLINT UNSIGNED NOT NULL,
+            id_versao SMALLINT UNSIGNED NOT NULL,
             score INT UNSIGNED NOT NULL CHECK(score BETWEEN 0 AND 1000)
                 COMMENT '0-1000 ou modelo interno',
             score_calculado BOOLEAN NOT NULL DEFAULT TRUE,
-            versao_modelo VARCHAR(30) NOT NULL,
             motivo VARCHAR(255) NOT NULL,
             ativo BOOLEAN NOT NULL DEFAULT TRUE,
             ativo_flag TINYINT AS
@@ -456,6 +520,11 @@ with conexao() as cursor:
             CONSTRAINT fk_origem_risco_empresa
                 FOREIGN KEY (id_origem_risco)
                 REFERENCES origem_risco(id)
+                ON DELETE RESTRICT ON UPDATE CASCADE,
+                   
+            CONSTRAINT fk_risco_versao
+                FOREIGN KEY (id_versao)
+                REFERENCES versoes_mecanismo_risco(id)
                 ON DELETE RESTRICT ON UPDATE CASCADE,
                    
             CONSTRAINT chk_risco_revisao
@@ -483,7 +552,7 @@ with conexao() as cursor:
             'CREATE INDEX idx_nivel_risco_empresa ON empresas_risco(id_nivel_risco)')
 
     cursor.execute(
-        "SHOW INDEX FROM empresas_risco WHERE Key_name = 'idx_risco_empresa'")
+        "SHOW INDEX FROM empresas_risco WHERE Key_name = 'idx_risco_empresa_ativa'")
     if not cursor.fetchone():
         cursor.execute(
             'CREATE INDEX idx_risco_empresa_ativa' \
@@ -628,7 +697,7 @@ with conexao() as cursor:
         
 
     cursor.execute('''
-        CREATE TABLE IF NOT EXISTS empresa_operacao_policy_historico (
+        CREATE TABLE IF NOT EXISTS empresas_operacao_policy_historico (
             id BIGINT UNSIGNED AUTO_INCREMENT PRIMARY KEY,
             id_empresa INT UNSIGNED NOT NULL,
             id_policy SMALLINT UNSIGNED NOT NULL,
@@ -652,7 +721,7 @@ with conexao() as cursor:
         
             CONSTRAINT fk_historico_policy
                 FOREIGN KEY (id_policy)
-                REFERENCES empresa_operacao_policy(id)
+                REFERENCES empresas_operacao_policy(id)
                 ON DELETE RESTRICT ON UPDATE CASCADE,
                    
             CONSTRAINT fk_policy_historico_origem
@@ -664,45 +733,248 @@ with conexao() as cursor:
     ''')
 
     cursor.execute(
-        "SHOW INDEX FROM empresa_operacao_policy_historico" \
+        "SHOW INDEX FROM empresas_operacao_policy_historico" \
         " WHERE Key_name = 'idx_policy_historico_empresa_data'")
     if not cursor.fetchone():
         cursor.execute(
             'CREATE INDEX idx_policy_historico_empresa_data' \
-            ' ON empresa_operacao_policy_historico(id_empresa, criado_em DESC)')
+            ' ON empresas_operacao_policy_historico(id_empresa, criado_em DESC)')
         
     cursor.execute(
-        "SHOW INDEX FROM empresa_operacao_policy_historico" \
+        "SHOW INDEX FROM empresas_operacao_policy_historico" \
         " WHERE Key_name = 'idx_policy_historico_correlation'")
     if not cursor.fetchone():
         cursor.execute(
             'CREATE INDEX idx_policy_historico_correlation' \
-            ' ON empresa_operacao_policy_historico(correlation_id)')
+            ' ON empresas_operacao_policy_historico(correlation_id)')
+        
+    
+    cursor.execute('''
+        CREATE TABLE IF NOT EXISTS tipos_score (
+            id INT UNSIGNED AUTO_INCREMENT PRIMARY KEY,
+            codigo VARCHAR(40) NOT NULL 
+                CHECK(codigo REGEXP '^[a-z0-9_]+$'),
+            nome VARCHAR(100) NOT NULL,
+            descricao TEXT NULL,
+            ativo BOOLEAN NOT NULL DEFAULT TRUE,
+            ativo_flag TINYINT AS
+                (CASE WHEN ativo = TRUE THEN 1 ELSE NULL END) STORED,
+            criado_em TIMESTAMP NOT NULL DEFAULT CURRENT_TIMESTAMP,
+            
+            UNIQUE KEY uk_tipo_score_codigo (codigo, ativo_flag)
+        ) ENGINE = InnoDB DEFAULT CHARSET = utf8mb4 COLLATE = utf8mb4_unicode_ci;
+    ''')
+
+
+    cursor.execute('''
+        CREATE TABLE IF NOT EXISTS tipos_movimentacao_score (
+            id TINYINT UNSIGNED AUTO_INCREMENT PRIMARY KEY,
+            codigo VARCHAR(40) NOT NULL 
+                CHECK(codigo REGEXP '^[a-z0-9_]+$'),
+            descricao TEXT NULL,
+            afeta_score BOOLEAN NOT NULL DEFAULT FALSE,
+            criado_em TIMESTAMP NOT NULL DEFAULT CURRENT_TIMESTAMP,
+            
+            UNIQUE KEY uk_mov_score_codigo (codigo)  
+        ) ENGINE = InnoDB DEFAULT CHARSET = utf8mb4 COLLATE = utf8mb4_unicode_ci;
+    ''')
+        
+    
+    cursor.execute('''
+        CREATE TABLE IF NOT EXISTS empresas_score_ledger (
+            id BIGINT UNSIGNED AUTO_INCREMENT PRIMARY KEY,
+            id_empresa INT UNSIGNED NOT NULL,
+            id_origem SMALLINT UNSIGNED NOT NULL,
+            id_evento BIGINT UNSIGNED NULL,
+            id_regra INT UNSIGNED NULL,
+            id_score INT UNSIGNED NOT NULL,
+            id_mov_score TINYINT UNSIGNED NOT NULL,
+            score_anterior SMALLINT UNSIGNED NOT NULL
+                CHECK(score_anterior BETWEEN 0 AND 1000),
+            score_novo SMALLINT UNSIGNED NOT NULL
+                CHECK(score_novo BETWEEN 0 AND 1000),
+            variacao SMALLINT NOT NULL
+                COMMENT 'Pode ser negativa ou positiva',
+            motivo VARCHAR(255) NOT NULL
+                COMMENT 'Ex: chargeback acima do limite',
+            versao_modelo VARCHAR(40) NULL,
+            correlation_id BINARY(16) NOT NULL 
+                DEFAULT (UUID_TO_BIN(UUID(), TRUE)),
+            metadata JSON NULL,
+            criado_em TIMESTAMP NOT NULL DEFAULT CURRENT_TIMESTAMP,
+            
+            CONSTRAINT fk_score_ledger_empresa
+                FOREIGN KEY (id_empresa)
+                REFERENCES empresas(id)
+                ON DELETE RESTRICT ON UPDATE CASCADE,
+                
+            CONSTRAINT fk_score_ledger_origem
+                FOREIGN KEY (id_origem)
+                REFERENCES origem_risco(id)
+                ON DELETE RESTRICT ON UPDATE CASCADE,
+                
+            CONSTRAINT fk_score_ledger_evento
+                FOREIGN KEY (id_evento)
+                REFERENCES empresas_risco_eventos(id)
+                ON DELETE RESTRICT ON UPDATE CASCADE,
+            
+            CONSTRAINT fk_score_ledger_regra
+                FOREIGN KEY (id_regra)
+                REFERENCES regras_risco(id)
+                ON DELETE RESTRICT ON UPDATE CASCADE,
+                   
+            CONSTRAINT fk_score_ledger
+                FOREIGN KEY (id_score)
+                REFERENCES tipos_score(id)
+                ON DELETE RESTRICT ON UPDATE CASCADE,
+            
+            CONSTRAINT fk_mov_score_ledger
+                FOREIGN KEY (id_mov_score)
+                REFERENCES tipos_movimentacao_score(id)
+                ON DELETE RESTRICT ON UPDATE CASCADE
+            
+        ) ENGINE = InnoDB DEFAULT CHARSET = utf8mb4 COLLATE = utf8mb4_unicode_ci;
+    ''')
+
+    cursor.execute(
+        "SHOW INDEX FROM empresas_score_ledger" \
+        " WHERE Key_name = 'idx_score_ledger_correlation_id'")
+    if not cursor.fetchone():
+        cursor.execute(
+            'CREATE INDEX idx_score_ledger_correlation_id' \
+            ' ON empresas_score_ledger(correlation_id)')
+        
+    cursor.execute(
+        "SHOW INDEX FROM empresas_score_ledger" \
+        " WHERE Key_name = 'idx_score_ledger_empresa_origem'")
+    if not cursor.fetchone():
+        cursor.execute(
+            'CREATE INDEX idx_score_ledger_empresa_origem' \
+            ' ON empresas_score_ledger(id_empresa, id_origem)')
+
+    cursor.execute(
+        "SHOW INDEX FROM empresas_score_ledger" \
+        " WHERE Key_name = 'idx_score_ledger_empresa_data'")
+    if not cursor.fetchone():
+        cursor.execute(
+            'CREATE INDEX idx_score_ledger_empresa_data' \
+            ' ON empresas_score_ledger(id_empresa, criado_em DESC)')
+        
+    cursor.execute(
+        "SHOW INDEX FROM empresas_score_ledger" \
+        " WHERE Key_name = 'idx_empresa_score_novo'")
+    if not cursor.fetchone():
+        cursor.execute(
+            'CREATE INDEX idx_empresa_score_novo' \
+            ' ON empresas_score_ledger(id_empresa, score_novo)')
+
+
+    cursor.execute('''
+        CREATE TABLE IF NOT EXISTS tipos_decisao_risco (
+            id SMALLINT UNSIGNED AUTO_INCREMENT PRIMARY KEY,
+            codigo VARCHAR(40) NOT NULL
+                CHECK(codigo REGEXP '^[a-z0-9_]+$'),
+            nome VARCHAR(100) NOT NULL,
+            descricao TEXT NULL,
+            ativo BOOLEAN NOT NULL DEFAULT TRUE,
+            ativo_flag TINYINT AS
+                (CASE WHEN ativo = TRUE THEN 1 ELSE NULL END) STORED,
+            criado_em TIMESTAMP NOT NULL DEFAULT CURRENT_TIMESTAMP,
+            
+            UNIQUE KEY uk_tipo_decisao (codigo, ativo_flag)
+        ) ENGINE = InnoDB DEFAULT CHARSET = utf8mb4 COLLATE = utf8mb4_unicode_ci;
+    ''')
         
     
     cursor.execute('''
         CREATE TABLE IF NOT EXISTS empresas_decisoes_risco (
             id BIGINT UNSIGNED AUTO_INCREMENT PRIMARY KEY,
             id_empresa INT UNSIGNED NOT NULL,
-            id_risco BIGINT UNSIGNED NOT NULL,
+            id_risco BIGINT UNSIGNED NULL,
             id_policy SMALLINT UNSIGNED NOT NULL,
+            id_tipo_decisao SMALLINT UNSIGNED NOT NULL,
+            id_versao SMALLINT UNSIGNED NOT NULL,
             score_final SMALLINT UNSIGNED NOT NULL
                 CHECK(score_final BETWEEN 0 AND 1000),
-            decisao ENUM(
-                    'aprovar',
-                    'analise',
-                    'bloquear'
-                ) NOT NULL,
             motivo VARCHAR(255) NOT NULL
                 COMMENT 'Ex: score_alto, chargeback_rate, regra_x',
+            versao_engine VARCHAR(30) NULL,
             automatico BOOLEAN NOT NULL DEFAULT TRUE,
-            decidido_por VARCHAR(100) NOT NULL
+            decidido_por VARCHAR(100) NULL
                 COMMENT 'admin, antifraude, sistema',
-            correlation_id
+            correlation_id BINARY(16) NOT NULL
+                DEFAULT (UUID_TO_BIN(UUID(), TRUE)),
+            policy_snapshot JSON NOT NULL,
+            contexto JSON NULL,
+            criado_em TIMESTAMP NOT NULL DEFAULT CURRENT_TIMESTAMP,
             
+            CONSTRAINT fk_decisao_empresa
+                FOREIGN KEY (id_empresa)
+                REFERENCES empresas(id)
+                ON DELETE RESTRICT ON UPDATE CASCADE,
+                
+            CONSTRAINT fk_decisao_risco
+                FOREIGN KEY (id_risco)
+                REFERENCES empresas_risco(id)
+                ON DELETE RESTRICT ON UPDATE CASCADE,
+                
+            CONSTRAINT fk_decisao_policy
+                FOREIGN KEY (id_policy)
+                REFERENCES empresas_operacao_policy(id)
+                ON DELETE RESTRICT ON UPDATE CASCADE,
+                   
+            CONSTRAINT fk_tipo_decisao
+                FOREIGN KEY (id_tipo_decisao)
+                REFERENCES tipos_decisao_risco(id)
+                ON DELETE RESTRICT ON UPDATE CASCADE,
+                   
+            CONSTRAINT fk_versao_decisao
+                FOREIGN KEY (id_versao)
+                REFERENCES versoes_mecanismo_risco(id)
+                ON DELETE RESTRICT ON UPDATE CASCADE,
+            
+            CONSTRAINT chk_decisao_manual
+                CHECK(
+                   (automatico = TRUE AND decidido_por IS NULL)
+                
+                OR (automatico = FALSE AND decidido_por IS NOT NULL)
+            )
+
         ) ENGINE = InnoDB DEFAULT CHARSET = utf8mb4 COLLATE = utf8mb4_unicode_ci;
     ''')
 
+    cursor.execute(
+        "SHOW INDEX FROM empresas_decisoes_risco" \
+        " WHERE Key_name = 'idx_decisao_correlation'")
+    if not cursor.fetchone():
+        cursor.execute(
+            'CREATE INDEX idx_decisao_correlation' \
+            ' ON empresas_decisoes_risco(correlation_id)')
+        
+    cursor.execute(
+        "SHOW INDEX FROM empresas_decisoes_risco" \
+        " WHERE Key_name = 'idx_decisao_policy'")
+    if not cursor.fetchone():
+        cursor.execute(
+            'CREATE INDEX idx_decisao_policy' \
+            ' ON empresas_decisoes_risco(id_policy)')
+    
+    cursor.execute(
+        "SHOW INDEX FROM empresas_decisoes_risco" \
+        " WHERE Key_name = 'idx_decisao_critica'")
+    if not cursor.fetchone():
+        cursor.execute(
+            'CREATE INDEX idx_decisao_critica' \
+            ' ON empresas_decisoes_risco(id_tipo_decisao, score_final)')
+
+    cursor.execute(
+        "SHOW INDEX FROM empresas_decisoes_risco" \
+        " WHERE Key_name = 'idx_decisao_empresa_data'")
+    if not cursor.fetchone():
+        cursor.execute(
+            'CREATE INDEX idx_decisao_empresa_data' \
+            ' ON empresas_decisoes_risco(id_empresa, criado_em DESC)')
+        
 
     cursor.execute('''
         CREATE TABLE IF NOT EXISTS acoes_risco (
@@ -731,7 +1003,8 @@ with conexao() as cursor:
             id INT UNSIGNED AUTO_INCREMENT PRIMARY KEY,
             id_tipo_evento SMALLINT UNSIGNED NOT NULL,
             id_acoes_risco SMALLINT UNSIGNED NOT NULL,
-            codigo VARCHAR(60) NOT NULL CHECK(codigo REGEXP '^[a-z0-9_]+$'),
+            codigo VARCHAR(60) NOT NULL
+                CHECK(codigo REGEXP '^[a-z0-9_]+$'),
             nome VARCHAR(100) NOT NULL,
             condicao JSON NOT NULL
                 COMMENT 'Ex: {"chargeback_percentual": {">": 2.5}}',
