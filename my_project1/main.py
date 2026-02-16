@@ -1355,7 +1355,7 @@ with conexao() as cursor:
 
     cursor.execute('''
         CREATE TABLE IF NOT EXISTS analistas_risco (
-            id INT UNSIGNED AUTO_INCREMENT PRIMARY KEY,
+            id MEDIUMINT UNSIGNED AUTO_INCREMENT PRIMARY KEY,
             nome VARCHAR(120) NOT NULL
                 CHECK(LENGTH(TRIM(nome)) > 0),
             email VARCHAR(150) NOT NULL
@@ -1367,6 +1367,7 @@ with conexao() as cursor:
                    'senior',
                    'admin'
                 ) NOT NULL DEFAULT 'junior',
+            pickup_automatico BOOLEAN NOT NULL DEFAULT TRUE,
             ativo BOOLEAN NOT NULL DEFAULT TRUE,
             ativo_flag TINYINT AS
                 (CASE WHEN ativo = TRUE THEN 1 ELSE NULL END) STORED,
@@ -1377,24 +1378,66 @@ with conexao() as cursor:
             UNIQUE KEY uk_analista_email (email)
         ) ENGINE = InnoDB DEFAULT CHARSET = utf8mb4 COLLATE = utf8mb4_unicode_ci;
     ''')
-    
+
 
     cursor.execute('''
-        CREATE TABLE IF NOT EXISTS status_analise (
-            id TINYINT UNSIGNED AUTO_INCREMENT PRIMARY KEY,
-            codigo VARCHAR(30) NOT NULL 
+        CREATE TABLE IF NOT EXISTS especialidade_analise (
+            id SMALLINT UNSIGNED AUTO_INCREMENT PRIMARY KEY,
+            codigo VARCHAR(30) NOT NULL
                 CHECK(codigo REGEXP '^[a-z0-9_]+$'),
             ordem_fluxo TINYINT UNSIGNED NOT NULL,
-            descricao VARCHAR(255) NULL,
             ativo BOOLEAN NOT NULL DEFAULT TRUE,
             ativo_flag TINYINT AS
                 (CASE WHEN ativo = TRUE THEN 1 ELSE NULL END) STORED,
+            descricao VARCHAR(255) NULL,
             criado_em TIMESTAMP NOT NULL DEFAULT CURRENT_TIMESTAMP,
             
-            UNIQUE KEY uk_status_analise_ordem (ordem_fluxo),
-            UNIQUE KEY uk_status_analise_ativo (codigo, ativo_flag)
+            UNIQUE KEY uk_especialidade_ordem (ordem_fluxo),
+            UNIQUE KEY uk_especialidade_ativa (codigo, ativo_flag)
         ) ENGINE = InnoDB DEFAULT CHARSET = utf8mb4 COLLATE = utf8mb4_unicode_ci;
     ''')
+
+
+    cursor.execute('''
+        CREATE TABLE IF NOT EXISTS analistas_capacidade (
+            id BIGINT UNSIGNED AUTO_INCREMENT PRIMARY KEY,
+            id_analista MEDIUMINT UNSIGNED NOT NULL,
+            id_especialidade SMALLINT UNSIGNED NOT NULL,
+            max_analises_simultaneas TINYINT UNSIGNED NOT NULL
+                COMMENT 'Hard limit de análises abertas',
+            max_score_sem_supervisao SMALLINT UNSIGNED NULL
+                COMMENT 'Score máximo que pode aprovar sozinho',
+            nivel_complexidade_max TINYINT UNSIGNED NOT NULL DEFAULT 3
+                COMMENT '1 = baixa, 5 = altissima',
+            peso_operacional TINYINT UNSIGNED NOT NULL DEFAULT 1
+                COMMENT 'Multiplicador na distribuição da fila',
+            ativo BOOLEAN NOT NULL DEFAULT TRUE,
+            ativo_flag TINYINT AS
+                (CASE WHEN ativo = TRUE THEN 1 ELSE NULL END) STORED,
+            descricao TEXT NULL,
+            criado_em TIMESTAMP NOT NULL DEFAULT CURRENT_TIMESTAMP,
+            atualizado_em TIMESTAMP NOT NULL DEFAULT CURRENT_TIMESTAMP
+                ON UPDATE CURRENT_TIMESTAMP,
+                   
+            CONSTRAINT fk_capacidade_analista
+                FOREIGN KEY (id_analista)
+                REFERENCES analistas_risco(id)
+                ON DELETE RESTRICT ON UPDATE CASCADE,
+                
+            CONSTRAINT fk_capacidade_especialidade
+                FOREIGN KEY (id_especialidade)
+                REFERENCES especialidade_analise(id)
+                ON DELETE RESTRICT ON UPDATE CASCADE,
+                
+            UNIQUE KEY uk_capacidade_ativa (
+                   id_analista, id_especialidade, ativo_flag
+            )
+        ) ENGINE = InnoDB DEFAULT CHARSET = utf8mb4 COLLATE = utf8mb4_unicode_ci;
+    ''')
+
+    cursor.execute(
+        'CREATE INDEX IF NOT EXISTS idx_capacidade_distribuicao' \
+        ' ON analistas_capacidade(ativo_flag, id_especialidade, nivel_complexidade_max)')
 
 
     cursor.execute('''
@@ -1408,6 +1451,30 @@ with conexao() as cursor:
             criado_em TIMESTAMP NOT NULL DEFAULT CURRENT_TIMESTAMP,
                    
             UNIQUE KEY uk_fluxo_ativo (versao, ativo_flag)
+        ) ENGINE = InnoDB DEFAULT CHARSET = utf8mb4 COLLATE = utf8mb4_unicode_ci;
+    ''')
+    
+
+    cursor.execute('''
+        CREATE TABLE IF NOT EXISTS status_analise (
+            id TINYINT UNSIGNED AUTO_INCREMENT PRIMARY KEY,
+            id_fluxo_analise TINYINT UNSIGNED NOT NULL,
+            codigo VARCHAR(30) NOT NULL 
+                CHECK(codigo REGEXP '^[a-z0-9_]+$'),
+            ordem_fluxo TINYINT UNSIGNED NOT NULL,
+            descricao VARCHAR(255) NULL,
+            ativo BOOLEAN NOT NULL DEFAULT TRUE,
+            ativo_flag TINYINT AS
+                (CASE WHEN ativo = TRUE THEN 1 ELSE NULL END) STORED,
+            criado_em TIMESTAMP NOT NULL DEFAULT CURRENT_TIMESTAMP,
+                   
+            CONSTRAINT fk_status_analise_fluxo
+                FOREIGN KEY (id_fluxo_analise)
+                REFERENCES fluxo_analise_risco(id)
+                ON DELETE RESTRICT ON UPDATE CASCADE,
+            
+            UNIQUE KEY uk_status_analise_ordem (ordem_fluxo),
+            UNIQUE KEY uk_status_analise_ativo (id_fluxo_analise, codigo, ativo_flag)
         ) ENGINE = InnoDB DEFAULT CHARSET = utf8mb4 COLLATE = utf8mb4_unicode_ci;
     ''')
 
@@ -1443,7 +1510,7 @@ with conexao() as cursor:
                 CHECK(id_status_origem <> id_status_destino),
                    
             UNIQUE KEY uk_transicao_status (
-                   id_fluxo_analise, id_status_origem, id_status_destino
+                   id_status_origem, id_status_destino, id_fluxo_analise
             )
         ) ENGINE = InnoDB DEFAULT CHARSET = utf8mb4 COLLATE = utf8mb4_unicode_ci;
     ''')
@@ -1458,6 +1525,7 @@ with conexao() as cursor:
             id TINYINT UNSIGNED AUTO_INCREMENT PRIMARY KEY,
             codigo VARCHAR(30) NOT NULL
                 CHECK(codigo REGEXP '^[a-z0-9_]+$'),
+            versao SMALLINT UNSIGNED NOT NULL,
             ordem_fluxo TINYINT UNSIGNED NOT NULL,
             permite_transacionar BOOLEAN NOT NULL DEFAULT TRUE,
             bloqueia_empresa BOOLEAN NOT NULL DEFAULT FALSE,
@@ -1469,7 +1537,7 @@ with conexao() as cursor:
                 (CASE WHEN ativo = TRUE THEN 1 ELSE NULL END) STORED,
             criado_em TIMESTAMP NOT NULL DEFAULT CURRENT_TIMESTAMP,
 
-            UNIQUE KEY uk_decisoes_analise_ordem (ordem_fluxo),
+            UNIQUE KEY uk_decisoes_analise_ordem (versao, ordem_fluxo),
             UNIQUE KEY uk_decisoes_analise_ativa (codigo, ativo_flag)
         ) ENGINE = InnoDB DEFAULT CHARSET = utf8mb4 COLLATE = utf8mb4_unicode_ci;
     ''')
@@ -1478,7 +1546,8 @@ with conexao() as cursor:
     cursor.execute('''
         CREATE TABLE IF NOT EXISTS origem_analise (
             id TINYINT UNSIGNED AUTO_INCREMENT PRIMARY KEY,
-            codigo VARCHAR(30) NOT NULL,
+            codigo VARCHAR(30) NOT NULL
+                CHECK(codigo REGEXP '^[a-z0-9_]+$'),
             ordem_fluxo TINYINT UNSIGNED NOT NULL,
             descricao VARCHAR(255) NULL,
             ativo BOOLEAN NOT NULL DEFAULT TRUE,
@@ -1508,11 +1577,11 @@ with conexao() as cursor:
             motivo VARCHAR(255) NOT NULL,
             score_no_momento SMALLINT UNSIGNED NOT NULL
                 CHECK(score_no_momento BETWEEN 0 AND 1000),
-            atribuido_a INT UNSIGNED NULL COMMENT 'id do analista',
+            atribuido_a MEDIUMINT UNSIGNED NULL COMMENT 'id do analista',
             correlation_id BINARY(16) NOT NULL
                 DEFAULT (UUID_TO_BIN(UUID(), TRUE)),
-            em_analise_por INT UNSIGNED NULL,
-            criado_por INT UNSIGNED NULL,
+            em_analise_por MEDIUMINT UNSIGNED NULL,
+            criado_por MEDIUMINT UNSIGNED NULL,
             lock_em DATETIME NULL,
             sla_limite DATETIME NULL,
             iniciado_em DATETIME NULL,
@@ -1527,14 +1596,9 @@ with conexao() as cursor:
                 REFERENCES empresas(id)
                 ON DELETE RESTRICT ON UPDATE CASCADE,
                    
-            CONSTRAINT fk_analise_status
-                FOREIGN KEY (id_status_analise)
-                REFERENCES status_analise(id)
-                ON DELETE RESTRICT ON UPDATE CASCADE,
-                   
-            CONSTRAINT fk_analise_fluxo
-                FOREIGN KEY (id_fluxo_analise)
-                REFERENCES fluxo_analise_risco(id)
+            CONSTRAINT fk_analise_status_fluxo
+                FOREIGN KEY (id_status_analise, id_fluxo_analise)
+                REFERENCES status_analise(id, id_fluxo_analise)
                 ON DELETE RESTRICT ON UPDATE CASCADE,
             
             CONSTRAINT fk_analise_status_transicao
@@ -1597,6 +1661,10 @@ with conexao() as cursor:
     cursor.execute(
         'CREATE INDEX IF NOT EXISTS idx_analise_lock' \
         ' ON analises_manuais_risco(em_analise_por, lock_em)')
+    
+    cursor.execute(
+        'CREATE INDEX IF NOT EXISTS idx_analise_abertas' \
+        ' ON analises_manuais_risco(atribuido_a, concluido_em)')
 
     cursor.execute(
         'CREATE INDEX IF NOT EXISTS idx_analise_fila ON analises_manuais_risco(' \
@@ -1609,7 +1677,7 @@ with conexao() as cursor:
             id_analise BIGINT UNSIGNED NOT NULL,
             id_status_anterior TINYINT UNSIGNED NOT NULL,
             id_status_novo TINYINT UNSIGNED NOT NULL,
-            alterado_por INT UNSIGNED NULL,
+            alterado_por MEDIUMINT UNSIGNED NULL,
             duracao_segundos INT UNSIGNED NULL,
             motivo VARCHAR(255) NULL
                 COMMENT 'Ex: documentação inválida',
@@ -1642,6 +1710,10 @@ with conexao() as cursor:
     ''')
 
     cursor.execute(
+        'CREATE INDEX IF NOT EXISTS idx_hist_correlation' \
+        ' ON analises_manuais_status_historico(correlation_id)')
+
+    cursor.execute(
         'CREATE INDEX IF NOT EXISTS idx_hist_analise_data' \
         ' ON analises_manuais_status_historico(id_analise, criado_em DESC)')
     
@@ -1669,7 +1741,7 @@ with conexao() as cursor:
             id BIGINT UNSIGNED AUTO_INCREMENT PRIMARY KEY,
             id_analise BIGINT UNSIGNED NOT NULL,
             id_decisao_analise TINYINT UNSIGNED NOT NULL,
-            id_analista INT UNSIGNED NULL,
+            id_analista MEDIUMINT UNSIGNED NULL,
             justificativa TEXT NOT NULL,
             criado_em TIMESTAMP NOT NULL DEFAULT CURRENT_TIMESTAMP,
 
@@ -1689,6 +1761,70 @@ with conexao() as cursor:
     cursor.execute(
         'CREATE INDEX IF NOT EXISTS idx_analise_decisao' \
         ' ON analises_manuais_decisoes(id_analise, id_decisao_analise)')
+    
+
+    cursor.execute('''
+        CREATE TABLE IF NOT EXISTS fila_analise_risco (
+            id BIGINT UNSIGNED AUTO_INCREMENT PRIMARY KEY,
+            id_analise BIGINT UNSIGNED NOT NULL,
+            versao_fluxo SMALLINT UNSIGNED NOT NULL,
+            complexidade TINYINT UNSIGNED NOT NULL,
+            prioridade TINYINT UNSIGNED NOT NULL
+                CHECK(prioridade BETWEEN 1 AND 5)
+                COMMENT '1 = critica, 5 = baixa',
+            score_risco SMALLINT UNSIGNED NOT NULL
+                CHECK(score_risco BETWEEN 0 AND 1000),
+            peso_fila SMALLINT UNSIGNED NOT NULL,
+            peso_calculado INT AS
+                (((6 - prioridade) * 10000) + (score_risco * 100) + peso_fila) STORED,
+            entrou_na_fila_em DATETIME NOT NULL
+                DEFAULT CURRENT_TIMESTAMP,
+            sla_limite DATETIME NULL
+                COMMENT 'Momento máximo para iniciar análise',
+            sla_inicio_ate DATETIME NULL,
+            sla_concluir_ate DATETIME NULL,
+            reservado_por MEDIUMINT UNSIGNED NULL
+                COMMENT 'Analista que puxou a fila',
+            reservado_em DATETIME NULL,
+            tentativas TINYINT UNSIGNED NOT NULL DEFAULT 0
+                COMMENT 'Quantas vezes voltou para fila',
+            reprocessar_apos DATETIME NULL
+                COMMENT 'Backoff automático',
+            correlation_id BINARY(16) NOT NULL
+                DEFAULT (UUID_TO_BIN(UUID(), TRUE)),
+            ativo BOOLEAN NOT NULL DEFAULT TRUE,
+            ativo_flag TINYINT AS
+                (CASE WHEN ativo = TRUE THEN 1 ELSE NULL END) STORED,
+            criado_em TIMESTAMP NOT NULL DEFAULT CURRENT_TIMESTAMP,
+                   
+            CONSTRAINT fk_fila_analise
+                FOREIGN KEY (id_analise)
+                REFERENCES analises_manuais_risco(id)
+                ON DELETE RESTRICT ON UPDATE CASCADE,
+        
+            CONSTRAINT fk_fila_reserva
+                FOREIGN KEY (reservado_por)
+                REFERENCES analistas_risco(id)
+                ON DELETE SET NULL ON UPDATE CASCADE,
+        
+            CONSTRAINT chk_fila_reserva
+                CHECK(
+                   (reservado_por IS NULL AND reservado_em IS NULL)
+                
+                OR (reservado_por IS NOT NULL AND reservado_em IS NOT NULL)
+            ),
+        
+            UNIQUE KEY uk_fila_analise_ativa (id_analise, ativo_flag)
+        ) ENGINE = InnoDB DEFAULT CHARSET = utf8mb4 COLLATE = utf8mb4_unicode_ci;
+    ''')
+
+    cursor.execute(
+        'CREATE INDEX IF NOT EXISTS idx_fila_correlation' \
+        ' ON fila_analise_risco(correlation_id)')
+    
+    cursor.execute(
+        'CREATE INDEX IF NOT EXISTS idx_fila_pickup ON fila_analise_risco(' \
+        'reservado_por, ativo_flag, reprocessar_por, peso_calculado DESC)')
 
 
     cursor.execute('''
