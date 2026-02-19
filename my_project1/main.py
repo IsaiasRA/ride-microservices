@@ -2094,6 +2094,84 @@ with conexao() as cursor:
 
 
     cursor.execute('''
+        CREATE TABLE IF NOT EXISTS tipos_incidentes (
+            id TINYINT UNSIGNED AUTO_INCREMENT PRIMARY KEY,
+            codigo VARCHAR(30) NOT NULL
+                CHECK(codigo REGEXP '^[a-z0-9_]+$'),
+            ordem_fluxo TINYINT UNSIGNED NOT NULL,
+            ativo BOOLEAN NOT NULL DEFAULT TRUE,
+            ativo_flag TINYINT AS
+                (CASE WHEN ativo = TRUE THEN 1 ELSE NULL END) STORED,
+            descricao VARCHAR(255) NULL,
+            criado_em TIMESTAMP NOT NULL DEFAULT CURRENT_TIMESTAMP,
+            
+            UNIQUE KEY uk_tipo_incidente_ordem (ordem_fluxo),
+            UNIQUE KEY uk_tipo_incidente_ativo (codigo, ativo_flag)
+        ) ENGINE = InnoDB DEFAULT CHARSET = utf8mb4 COLLATE = utf8mb4_unicode_ci;
+    ''')
+
+
+    cursor.execute('''
+        CREATE TABLE IF NOT EXISTS status_incidentes (
+            id SMALLINT UNSIGNED AUTO_INCREMENT PRIMARY KEY,
+            codigo VARCHAR(30) NOT NULL
+                CHECK(codigo REGEXP '^[a-z0-9_]+$'),
+            ordem_fluxo TINYINT UNSIGNED NOT NULL,
+            ativo BOOLEAN NOT NULL DEFAULT TRUE,
+            ativo_flag TINYINT AS
+                (CASE WHEN ativo = TRUE THEN 1 ELSE NULL END) STORED,
+            descricao VARCHAR(255) NULL,
+            criado_em TIMESTAMP NOT NULL DEFAULT CURRENT_TIMESTAMP,
+            
+            UNIQUE KEY uk_status_incidente_ordem (ordem_fluxo),
+            UNIQUE KEY uk_status_incidente_ativo (codigo, ativo_flag)
+        ) ENGINE = InnoDB DEFAULT CHARSET = utf8mb4 COLLATE = utf8mb4_unicode_ci;
+    ''')
+
+
+    cursor.execute('''
+        CREATE TABLE IF NOT EXISTS origem_incidentes (
+            id TINYINT UNSIGNED AUTO_INCREMENT PRIMARY KEY,
+            codigo VARCHAR(30) NOT NULL
+                CHECK(codigo REGEXP '^[a-z0-9_]+$'),
+            ordem_fluxo TINYINT UNSIGNED NOT NULL,
+            ativo BOOLEAN NOT NULL DEFAULT TRUE,
+            ativo_flag TINYINT AS
+                (CASE WHEN ativo = TRUE THEN 1 ELSE NULL END) STORED,
+            descricao VARCHAR(255) NULL,
+            criado_em TIMESTAMP NOT NULL DEFAULT CURRENT_TIMESTAMP,
+
+            UNIQUE KEY uk_origem_incidente_ordem (ordem_fluxo),
+            UNIQUE KEY uk_origem_incidente_ativo (codigo, ativo_flag)
+        ) ENGINE = InnoDB DEFAULT CHARSET = utf8mb4 COLLATE = utf8mb4_unicode_ci;
+    ''')
+
+
+    cursor.execute('''
+        CREATE TABLE IF NOT EXISTS incidentes_risco (
+            id BIGINT UNSIGNED AUTO_INCREMENT PRIMARY KEY,
+            id_empresa INT UNSIGNED NOT NULL,
+            id_tipo_incidente TINYINT UNSIGNED NOT NULL,
+            id_status_incidente SMALLINT UNSIGNED NOT NULL,
+            id_origem_incidenete TINYINT UNSIGNED NOT NULL,
+            codigo_publico CHAR(26) NOT NULL
+                COMMENT 'ULID para rastreamento externo',
+            severidade TINYINT UNSIGNED NOT NULL
+                COMMENT '1 = critica, 5 = baixa',
+            titulo VARCHAR(150) NOT NULL,
+            primeira_ocorrencia DATETIME NOT NULL,
+            ultima_ocorrencia DATETIME NULL,
+            atribuido_a INT UNSIGNED NULL,
+            resolvido_por INT UNSIGNED NULL,
+            resolucao TEXT NULL,
+            descricao TEXT NULL,
+            
+                
+        ) ENGINE = InnoDB DEFAULT CHARSET = utf8mb4 COLLATE = utf8mb4_unicode_ci;
+    ''')
+
+
+    cursor.execute('''
         CREATE TABLE IF NOT EXISTS entidades_financeiras (
             id BIGINT UNSIGNED AUTO_INCREMENT PRIMARY KEY,
             id_referencia BIGINT UNSIGNED NOT NULL,
